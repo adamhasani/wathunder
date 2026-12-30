@@ -12,6 +12,54 @@ use super::*;
 use crate::archive::STATUS_CHAT;
 use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
 
+/// The file name a saved status gets: who posted it and when, so a folder
+/// of them sorts and reads well.
+fn status_file_name(status: &StatusUpdate, extension: &str) -> String {
+    let who = status
+        .sender_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| status.sender.split('@').next().unwrap_or("status"));
+    let who: String = who
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("status-{who}-{}.{extension}", status.timestamp)
+}
+
+/// A path in `folder` for `name` that nothing occupies yet, creating the
+/// folder: saving the same status twice keeps both copies.
+fn unique_status_path(folder: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let path = std::path::Path::new(name);
+    let stem = path
+        .file_stem()
+        .map_or_else(|| name.to_owned(), |stem| stem.to_string_lossy().into_owned());
+    let extension = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let mut number = 1usize;
+    loop {
+        let target = if number == 1 {
+            folder.join(name)
+        } else {
+            folder.join(format!("{stem} ({number}){extension}"))
+        };
+        if !target.exists() {
+            return Ok(target);
+        }
+        number += 1;
+    }
+}
+
 /// Why a status has nobody to go to.
 #[derive(Debug, PartialEq, Eq)]
 enum NoAudience {
@@ -261,19 +309,90 @@ impl Worker {
         self.download_status_media(&id, &sender, media);
     }
 
+    /// Saves a status post into the download folder: its picture or video
+    /// file, or its text as a `.txt` file. Media that has not downloaded yet
+    /// is fetched first and saved when it lands.
+    pub(super) fn save_status(&mut self, id: String) {
+        let Some(status) = self.archive.status(&id).ok().flatten() else {
+            return;
+        };
+        match &status.content {
+            Content::Text { text, .. } => {
+                let name = status_file_name(&status, "txt");
+                let folder = self.download_dir(&status.sender);
+                let saved = unique_status_path(&folder, &name)
+                    .and_then(|target| std::fs::write(&target, text).map(|()| target));
+                self.report_status_saved(saved);
+            }
+            Content::Image { media, .. } | Content::Video { media, .. } => {
+                match media.path.as_deref().filter(|path| path.is_file()) {
+                    Some(path) => {
+                        let extension = extension_for(&media.mime, None);
+                        let name = status_file_name(&status, &extension);
+                        let folder = self.download_dir(&status.sender);
+                        let saved = save_album_copy(path, &folder, &name);
+                        self.report_status_saved(saved);
+                    }
+                    None => {
+                        // Fetch it through the usual path, then save on arrival.
+                        self.status_saves_pending.insert(id.clone());
+                        self.fetch_status_media(id);
+                    }
+                }
+            }
+            _ => {
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "This status cannot be saved").into_owned(),
+                ));
+            }
+        }
+    }
+
+    fn report_status_saved(&self, saved: std::io::Result<PathBuf>) {
+        let event = match saved {
+            Ok(target) => Event::Info(
+                crate::i18n::gettext(self.locale, "Saved {}").replacen(
+                    "{}",
+                    &target
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                    1,
+                ),
+            ),
+            Err(error) => Event::Error(
+                crate::i18n::gettext(self.locale, "Could not save the status: {error}")
+                    .replace("{error}", &error.to_string()),
+            ),
+        };
+        self.emit(event);
+    }
+
     /// Files a downloaded status picture or video, or records that it failed.
     pub(super) fn status_downloaded(&mut self, id: String, result: Result<PathBuf, String>) {
         self.status_downloads.remove(&id);
+        let save_when_done = self.status_saves_pending.remove(&id);
         match result {
             Ok(path) => {
                 // A file the archive does not name is not downloaded: the viewer
                 // would wait on it forever, so it offers Try again instead.
                 let filed = self.archive.set_status_media_path(&id, &path).is_ok();
                 let _ = self.archive.set_status_download_failed(&id, !filed);
+                if save_when_done && filed {
+                    self.save_status(id);
+                }
             }
             Err(error) => {
                 log::debug!("status media not downloaded: {error}");
                 let _ = self.archive.set_status_download_failed(&id, true);
+                if save_when_done {
+                    self.emit(Event::Error(
+                        crate::i18n::gettext(
+                            self.locale,
+                            "Could not download the status to save it",
+                        )
+                        .into_owned(),
+                    ));
+                }
             }
         }
         self.emit_statuses();

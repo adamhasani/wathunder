@@ -1168,6 +1168,7 @@ impl Worker {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         if let Err(error) = self
@@ -2746,6 +2747,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();

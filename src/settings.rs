@@ -35,13 +35,22 @@ pub enum ThemeChoice {
     /// macOS's greys, light or dark as the system is, with bubbles shaped as
     /// Messages draws them.
     Messages,
+    /// Charcoal black and silver, no colour: bright silver bubbles of your
+    /// own with dark text.
+    MonoSilver,
 }
 
 impl ThemeChoice {
     /// The choices Settings offers, on every platform. Messages shows the
     /// desktop through its window where the platform can, and is opaque in
     /// its own colours elsewhere (see [`crate::backdrop`]).
-    pub const ALL: &[ThemeChoice] = &[Self::System, Self::Light, Self::Dark, Self::Messages];
+    pub const ALL: &[ThemeChoice] = &[
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Messages,
+        Self::MonoSilver,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -49,6 +58,7 @@ impl ThemeChoice {
             Self::Light => "Light",
             Self::System => "Follow system",
             Self::Messages => "Messages",
+            Self::MonoSilver => "Mono Silver",
         }
     }
 
@@ -60,6 +70,7 @@ impl ThemeChoice {
             Self::Light => crate::i18n::gettext(locale, "Light"),
             Self::System => crate::i18n::gettext(locale, "Follow system"),
             Self::Messages => "Messages".into(),
+            Self::MonoSilver => "Mono Silver".into(),
         }
     }
 }
@@ -438,6 +449,10 @@ pub struct Settings {
     /// system instead of rejecting the whole file; this marks the rest.
     #[serde(skip_serializing)]
     pub(crate) messages_theme: bool,
+    /// Whether a `"dark"` theme is really Mono Silver, as `messages_theme`
+    /// is for Messages: older releases read the file as Dark.
+    #[serde(skip_serializing)]
+    pub(crate) mono_silver_theme: bool,
     /// The interface's typeface.
     pub font: FontChoice,
     /// Windows and Linux: draw ZapFast's own title bar and window buttons
@@ -708,8 +723,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
-            theme: ThemeChoice::System,
+            theme: ThemeChoice::MonoSilver,
             messages_theme: false,
+            mono_silver_theme: false,
             font: FontChoice::System,
             custom_titlebar: false,
             interface_language: None,
@@ -930,6 +946,12 @@ impl Settings {
             fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
             fields.insert("messages_theme".into(), true.into());
         }
+        if self.theme == ThemeChoice::MonoSilver
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert("theme".into(), serde_json::to_value(ThemeChoice::Dark)?);
+            fields.insert("mono_silver_theme".into(), true.into());
+        }
         if let Some(fields) = value.as_object_mut() {
             let written = WrittenTheme {
                 theme: self.theme,
@@ -946,6 +968,9 @@ impl Settings {
     fn migrate(&mut self) {
         if std::mem::take(&mut self.messages_theme) && self.theme == ThemeChoice::System {
             self.theme = ThemeChoice::Messages;
+        }
+        if std::mem::take(&mut self.mono_silver_theme) && self.theme == ThemeChoice::Dark {
+            self.theme = ThemeChoice::MonoSilver;
         }
         if self.version < 1 {
             // Old files store every field, so a default colour cannot be told
@@ -1268,17 +1293,16 @@ mod tests {
     }
 
     #[test]
-    fn theme_defaults_to_follow_system_for_new_and_missing_settings() {
-        assert_eq!(ThemeChoice::default(), ThemeChoice::System);
-        assert_eq!(Settings::default().theme, ThemeChoice::System);
+    fn theme_defaults_to_mono_silver_for_new_and_missing_settings() {
+        assert_eq!(Settings::default().theme, ThemeChoice::MonoSilver);
 
         let dir = tempfile::tempdir().unwrap();
         let missing_path = dir.path().join("missing-settings.json");
-        assert_eq!(Settings::load(&missing_path).theme, ThemeChoice::System);
+        assert_eq!(Settings::load(&missing_path).theme, ThemeChoice::MonoSilver);
 
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{}").unwrap();
-        assert_eq!(Settings::load(&path).theme, ThemeChoice::System);
+        assert_eq!(Settings::load(&path).theme, ThemeChoice::MonoSilver);
     }
 
     /// Each theme's name goes through gettext as its own literal, so a

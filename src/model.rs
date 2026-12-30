@@ -745,6 +745,11 @@ pub struct Message {
     /// Forwarded from another chat.
     #[serde(default)]
     pub forwarded: bool,
+    /// The sender deleted this message for everyone, and this copy was kept
+    /// anyway (anti-delete): the original content stays, marked as deleted
+    /// by its sender. Never set on our own messages.
+    #[serde(default)]
+    pub revoked_by_sender: bool,
     /// JPEG preview sent with an attachment or link.
     #[serde(default)]
     pub thumbnail: Option<Vec<u8>>,
@@ -3961,6 +3966,12 @@ pub enum Action {
     FetchStatusVideo {
         id: String,
     },
+    /// Saves the status being viewed into the download folder: its picture
+    /// or video file, or its text as a `.txt` file. Media that has not
+    /// downloaded yet is fetched first, then saved.
+    SaveStatus {
+        id: String,
+    },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {
         chat: ChatId,
@@ -6143,6 +6154,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }

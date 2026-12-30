@@ -36,12 +36,12 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
         executable_names: &[],
         legacy_bundle_names: &["FastsApp.app"],
     },
+    // This mod's own update key. Upstream's keys are deliberately not
+    // trusted: an official release must never overwrite the mod.
     publisher_key: Some(include_str!("../assets/update-public-key.hex")),
-    // The next release key, backed up outside GitHub. Releases stay signed
-    // with the current key until installs trust this one too.
-    additional_publisher_keys: &[include_str!("../assets/update-public-key-next.hex")],
+    additional_publisher_keys: &[],
     ..UpdateConfig::new(
-        "crmne/zapfast",
+        "adamhasani/zapfast",
         "ZapFast",
         "zapfast",
         env!("CARGO_PKG_VERSION"),

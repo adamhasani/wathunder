@@ -567,6 +567,20 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         {
             actions.push(Action::NextStatus);
         }
+        // Save this post into the download folder, from the card's corner.
+        if matches!(
+            status.content,
+            Content::Text { .. } | Content::Image { .. } | Content::Video { .. }
+        ) && arrow(
+            ui,
+            pos2(card.right() - inset, card.bottom() - inset),
+            Icon::Download,
+            gettext(locale, "Save status").as_ref(),
+        ) {
+            actions.push(Action::SaveStatus {
+                id: status.id.clone(),
+            });
+        }
     });
     // Arrow keys step through the run while no field holds the keyboard.
     if !ui.memory(|memory| memory.focused().is_some()) {

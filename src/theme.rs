@@ -80,6 +80,9 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
+    /// WhatsApp's shape in the Mono Silver theme: your own bubbles are
+    /// bright silver with dark text, shaded down the view.
+    MonoSilver,
 }
 
 impl Palette {
@@ -216,20 +219,58 @@ impl Palette {
         }
     }
 
+    /// Mono Silver: charcoal black and silver, no colour anywhere. Your own
+    /// bubbles are bright silver with dark text; everyone else's are a dark
+    /// grey panel. The accent is silver, with near-black on it.
+    pub fn mono_silver() -> Self {
+        Self {
+            dark: true,
+            window: Color32::from_rgb(0x0a, 0x0a, 0x0a),
+            panel: Color32::from_rgb(0x16, 0x16, 0x16),
+            surface: Color32::from_rgb(0x22, 0x22, 0x22),
+            surface_hover: Color32::from_rgb(0x2c, 0x2c, 0x2c),
+            surface_active: Color32::from_rgb(0x38, 0x38, 0x38),
+            outline: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            text: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+            secondary: Color32::from_rgb(0xb0, 0xb0, 0xb0),
+            dim: Color32::from_rgb(0x9a, 0x9a, 0x9a),
+            accent: Color32::from_rgb(0xe5, 0xe5, 0xe5),
+            accent_hover: Color32::from_rgb(0xff, 0xff, 0xff),
+            on_accent: Color32::from_rgb(0x0a, 0x0a, 0x0a),
+            danger: Color32::from_rgb(0xf1, 0x5c, 0x6d),
+            warning: Color32::from_rgb(0xff, 0xd2, 0x79),
+            overlay: Color32::from_rgb(0x1e, 0x1e, 0x1e),
+            shadow: Color32::from_black_alpha(160),
+            chat: Color32::from_rgb(0x0a, 0x0a, 0x0a),
+            bubble_in: Color32::from_rgb(0x24, 0x24, 0x24),
+            bubble_out: MONO_SILVER_BUBBLE[0],
+            link: Color32::from_rgb(0xe5, 0xe5, 0xe5),
+            read: Color32::from_rgb(0xe5, 0xe5, 0xe5),
+            focus: None,
+            bubbles: BubbleStyle::MonoSilver,
+        }
+    }
+
     /// The two ends of the gradient your own bubbles run through in the
-    /// Messages style, top of the view to bottom: ChatKit draws them with a
-    /// dynamic gradient (`CKUIBehavior.shouldUseDynamicGradient`, on for the
-    /// Mac). [`Palette::bubble_out`] is the top, the lighter end, against
-    /// which the text on the bubble is checked. `None` elsewhere.
+    /// Messages and Mono Silver styles, top of the view to bottom: ChatKit
+    /// draws Messages' with a dynamic gradient
+    /// (`CKUIBehavior.shouldUseDynamicGradient`, on for the Mac), and Mono
+    /// Silver shades its silver the same way. [`Palette::bubble_out`] is the
+    /// top, the lighter end, against which the text on the bubble is
+    /// checked. `None` elsewhere.
     pub fn bubble_out_gradient(&self) -> Option<(Color32, Color32)> {
-        (self.bubbles == BubbleStyle::Messages).then(|| {
-            let [_, bottom] = if self.dark {
-                MESSAGES_BLUE_DARK
-            } else {
-                MESSAGES_BLUE_LIGHT
-            };
-            (self.bubble_out, bottom)
-        })
+        match self.bubbles {
+            BubbleStyle::Messages => {
+                let [_, bottom] = if self.dark {
+                    MESSAGES_BLUE_DARK
+                } else {
+                    MESSAGES_BLUE_LIGHT
+                };
+                Some((self.bubble_out, bottom))
+            }
+            BubbleStyle::MonoSilver => Some((self.bubble_out, MONO_SILVER_BUBBLE[1])),
+            BubbleStyle::WhatsApp => None,
+        }
     }
 
     /// Whether this is the Messages theme's glass: a frosted header, glass
@@ -358,6 +399,24 @@ impl Palette {
                 window: fill.lerp_to_gamma(Color32::BLACK, 0.55),
                 accent: Color32::WHITE,
                 accent_hover: Color32::WHITE,
+                on_accent: fill,
+                ..*self
+            };
+        }
+        // Mono Silver's own bubble is bright silver on a dark theme, so its
+        // contents take dark text instead of the palette's light text.
+        if own && self.bubbles == BubbleStyle::MonoSilver {
+            let ink = Color32::from_rgb(0x14, 0x14, 0x14);
+            let soft = Color32::from_rgb(0x4a, 0x4a, 0x4a);
+            return Self {
+                text: ink,
+                secondary: readable_on(fill, soft, ink, 4.5),
+                dim: readable_on(fill, soft, ink, 4.5),
+                link: ink,
+                read: readable_on(fill, soft, ink, 3.0),
+                window: fill.lerp_to_gamma(Color32::BLACK, 0.18),
+                accent: ink,
+                accent_hover: ink,
                 on_accent: fill,
                 ..*self
             };
@@ -567,6 +626,12 @@ pub const MESSAGES_BLUE_LIGHT: [Color32; 2] = [
 pub const MESSAGES_BLUE_DARK: [Color32; 2] = [
     Color32::from_rgb(0x40, 0x9c, 0xff),
     Color32::from_rgb(0x00, 0x91, 0xff),
+];
+/// Mono Silver's own bubbles, top and bottom: bright silver shading to a
+/// deeper silver, dark text on both ends.
+pub const MONO_SILVER_BUBBLE: [Color32; 2] = [
+    Color32::from_rgb(0xe8, 0xe8, 0xe8),
+    Color32::from_rgb(0xc9, 0xc9, 0xc9),
 ];
 
 /// How opaque a vibrant theme's header is over the messages under it.
@@ -1705,6 +1770,7 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("mono silver", Palette::mono_silver()),
         ] {
             let mut pairs = Vec::new();
             for (surface, background) in [
@@ -1814,6 +1880,7 @@ mod tests {
             ("light", Palette::light()),
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
+            ("mono silver", Palette::mono_silver()),
         ]
         .into_iter()
         .map(|(name, palette)| (name.to_owned(), palette))

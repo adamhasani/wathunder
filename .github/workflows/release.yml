@@ -37,12 +37,9 @@ jobs:
       id-token: write
       attestations: write
     runs-on: ${{ matrix.os }}
-    # The Windows jobs sign in to Azure Artifact Signing as the app
-    # registration that trusts only this environment, which deploys only
-    # from v* tags (PACKAGING.md, "Windows signing").
-    environment: ${{ startsWith(matrix.os, 'windows') && 'windows-signing' || '' }}
-    # The Artifact Signing account native-packages signs with; empty
-    # outside the windows-signing environment, which leaves builds unsigned.
+    # This fork has no Azure Artifact Signing environment, so the signing
+    # variables below stay empty and Windows builds ship unsigned (the
+    # update manifest is still Ed25519-signed in the publish job).
     env:
       AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
       AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
@@ -180,6 +177,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\$packageTarget\msi\*.msi" dist\
           Remove-Item -Recurse $payload
       - name: Attest release packages
+        continue-on-error: true
         uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: |
@@ -197,6 +195,8 @@ jobs:
 
   macos:
     name: macOS universal app
+    # Disabled in this fork: it needs upstream's Apple signing secrets.
+    if: false
     needs: release-source
     permissions:
       contents: read
@@ -260,6 +260,7 @@ jobs:
         run: bash packaging/macos/verify.sh "dist/zapfast-${GITHUB_REF_NAME}-macos-universal.dmg"
 
       - name: Attest macOS package
+        continue-on-error: true
         uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: dist/*.dmg
@@ -274,6 +275,8 @@ jobs:
   # builds from source on its own machines, from the manifest beside it.
   flatpak:
     name: Flatpak bundle
+    # Disabled in this fork: upstream's channel, not the mod's.
+    if: false
     permissions:
       contents: read
       id-token: write
@@ -300,6 +303,7 @@ jobs:
           cache: false
           upload-artifact: false
       - name: Attest Flatpak bundle
+        continue-on-error: true
         uses: crmne/native-packages/.github/actions/attest@1fe2b110c7bd22e52c1f482a26251669e6a38e97 # v0.18.0
         with:
           subject-path: "*.flatpak"
@@ -311,7 +315,7 @@ jobs:
 
   publish:
     name: GitHub release
-    needs: [build, macos, flatpak]
+    needs: [build]
     runs-on: ubuntu-latest
     environment: release-signing
     permissions:
@@ -368,7 +372,8 @@ jobs:
   packaging:
     permissions:
       contents: write
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Disabled in this fork: it publishes to upstream's package channels.
+    if: false
     needs: publish
     uses: ./.github/workflows/packaging.yml
     with:

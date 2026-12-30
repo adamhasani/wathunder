@@ -1806,6 +1806,7 @@ impl Worker {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         if !self.store_message(row.clone(), Some(message.encode_to_vec()), None) {

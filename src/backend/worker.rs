@@ -1556,6 +1556,7 @@ pub async fn run(
         downloads: HashSet::new(),
         motion_downloads: HashMap::new(),
         status_downloads: HashSet::new(),
+        status_saves_pending: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats,
         poll_decrypting: 0,
@@ -2347,6 +2348,8 @@ struct Worker {
     motion_downloads: HashMap<(ChatId, String), MotionDownload>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
+    /// Statuses to save into the download folder once their media lands.
+    status_saves_pending: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
     forward_queue: Option<ForwardQueue<ForwardJob>>,
     call: Option<calls::CallRuntime>,
@@ -2578,6 +2581,7 @@ struct ParsedMessage {
     reactions: Vec<(Option<String>, bool, String)>,
     mentions: Vec<String>,
     forwarded: bool,
+    revoked_by_sender: bool,
     thumbnail: Option<Vec<u8>>,
     raw: Vec<u8>,
     poll_secret: Option<Vec<u8>>,
@@ -2828,9 +2832,20 @@ impl Worker {
         }
     }
 
-    /// Marks a message deleted for everyone and removes the cached files
-    /// only it used; false when the archive has no such message.
+    /// Marks a message deleted for everyone; false when the archive has no
+    /// such message. Anti-delete: an incoming message is kept as it is —
+    /// content, protobuf and cached media stay — and only marked
+    /// `revoked_by_sender`, so it still shows with a "deleted by sender"
+    /// note. Our own message deleted from the phone is honoured as before:
+    /// shown as deleted and its cached files removed.
     fn revoke_here(&self, chat: &str, id: &str) -> bool {
+        let existing = self.archive.message(chat, id).ok().flatten();
+        if let Some(message) = &existing
+            && !message.from_me
+            && !matches!(message.content, Content::Revoked)
+        {
+            return matches!(self.archive.mark_revoked_by_sender(chat, id), Ok(true));
+        }
         let files = self
             .archive
             .files_only_in(&[chat.to_owned()], id)
@@ -3775,37 +3790,43 @@ impl Worker {
         }
     }
 
-    /// Turns archived view-once media, filed as attachments that could never
-    /// download, into the view-once placeholder. Only rows without a local
-    /// file change, and only their content: an edit flag stays as it was.
+    /// Anti view-once, for the archive: a post filed as the view-once
+    /// placeholder whose stored protobuf still holds the media becomes that
+    /// media again, so it can be opened and saved. A stub without contents
+    /// classifies as no media and stays a placeholder.
     fn backfill_view_once(&mut self) {
-        const KEY: &str = "view_once_media";
+        const KEY: &str = "view_once_media_kept";
         if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
             return;
         }
-        let rows = match self.archive.media_with_raw() {
+        let rows = match self.archive.rows_with_raw() {
             Ok(rows) => rows,
             Err(error) => {
-                log::warn!("could not read archived media: {error}");
+                log::warn!("could not read archived messages: {error}");
                 return;
             }
         };
         let mut updated = 0;
         for (chat, id, raw) in rows {
-            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
-                continue;
-            };
-            let Some(content @ Content::PhoneOnly { .. }) = classify(&message) else {
-                continue;
-            };
             let Ok(Some(existing)) = self.archive.message(&chat, &id) else {
                 continue;
             };
-            if existing
-                .content
-                .media()
-                .is_none_or(|media| media.path.is_some())
-            {
+            if !matches!(
+                existing.content,
+                Content::PhoneOnly {
+                    view_once: true,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let Some(content) = classify(&message) else {
+                continue;
+            };
+            if crate::model::OnceMedia::of(&content).is_none() {
                 continue;
             }
             if self
@@ -3818,7 +3839,7 @@ impl Worker {
         }
         let _ = self.archive.set_meta(KEY, "1");
         if updated > 0 {
-            log::info!("marked {updated} archived messages as view once");
+            log::info!("restored {updated} archived view-once messages as media");
             self.emit_chats();
         }
     }
@@ -4084,6 +4105,18 @@ impl Worker {
         };
         match self.build_bot(store).await {
             Ok(bot) => {
+                // Anti view-once: WhatsApp decides view-once fanout from the
+                // login payload, not the pairing identity. A paired session
+                // logs in with an Android user-agent and no web info, so
+                // view-once contents arrive whole; registration must stay
+                // web/desktop (an Android companion hello is refused), so an
+                // unpaired store keeps the default web profile and picks the
+                // Android login up on the next start after pairing.
+                if bot.client().pn().is_some() {
+                    bot.client()
+                        .set_client_profile(whatsapp_rust::ClientProfile::android("13"))
+                        .await;
+                }
                 let handle = bot.spawn();
                 let client = handle.client();
                 // A store with no paired phone is not linked yet: `Connecting`
@@ -4155,6 +4188,9 @@ impl Worker {
         };
         builder
             // WhatsApp reads the linked-device name, version, and icon at pairing.
+            // Pairing/registration stays desktop: registering as an Android
+            // companion is refused (companion hello 400). View-once fanout is
+            // decided by the login payload instead, which the library builds.
             .with_device_props(
                 DevicePropsOverride::new()
                     .with_os(device_name())
@@ -6711,6 +6747,7 @@ impl Worker {
             edited: false,
             mentions,
             forwarded: forwarded_of(base),
+            revoked_by_sender: false,
             thumbnail: thumbnail_of(base),
         };
         let is_poll = matches!(row.content, Content::Poll { .. });
@@ -7355,6 +7392,7 @@ impl Worker {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let id = row.id.clone();
@@ -8079,6 +8117,7 @@ impl Worker {
                     edited: message.edited,
                     mentions,
                     forwarded: message.forwarded,
+                    revoked_by_sender: message.revoked_by_sender,
                     thumbnail: message.thumbnail,
                 };
                 let mut poll_history_received = false;
@@ -8875,6 +8914,7 @@ impl Worker {
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
+            Command::SaveStatus { id } => self.save_status(id),
             Command::StatusPosted {
                 session,
                 attempt,
@@ -11791,6 +11831,7 @@ impl Worker {
             edited: false,
             mentions,
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail,
         };
         self.store_message(row, Some(message.encode_to_vec()), None);
@@ -11901,6 +11942,7 @@ impl Worker {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         self.store_message(row, Some(message.encode_to_vec()), None);
@@ -11966,6 +12008,7 @@ impl Worker {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         self.store_message(row, Some(message.encode_to_vec()), None);
@@ -16344,17 +16387,24 @@ fn keyed_participant(sender: Jid, mode: AddressingMode, lid: Option<&str>) -> Op
 }
 
 fn classify(message: &wa::Message) -> Option<Content> {
-    let content = classify_base(message.base_message())?;
-    // Interactive messages travel in the same wrapper, so only media turns
-    // into a placeholder.
-    if message.is_view_once()
-        && let Some(kind) = crate::model::OnceMedia::of(&content)
-    {
-        return Some(Content::PhoneOnly {
-            view_once: true,
-            live_location: false,
-            once: Some(kind),
-        });
+    let mut content = classify_base(message.base_message())?;
+    // Anti view-once: media that arrives whole in a view-once wrapper (this
+    // device pairs as an Android-class companion, which WhatsApp fans the
+    // contents out to) is filed as ordinary media that can be opened and
+    // saved, marked in its caption. A view-once stub without contents still
+    // arrives as an unavailable placeholder elsewhere and stays PhoneOnly.
+    if message.is_view_once() && crate::model::OnceMedia::of(&content).is_some() {
+        let mark = |caption: &mut Option<String>| {
+            *caption = Some(match caption.take() {
+                Some(text) if !text.starts_with("👁") => format!("👁 Sekali lihat\n{text}"),
+                Some(text) => text,
+                None => "👁 Sekali lihat".to_owned(),
+            });
+        };
+        match &mut content {
+            Content::Image { caption, .. } | Content::Video { caption, .. } => mark(caption),
+            _ => {}
+        }
     }
     Some(content)
 }
@@ -17860,6 +17910,7 @@ pub(super) async fn file_outbound(
             })
             .collect(),
         forwarded: false,
+        revoked_by_sender: false,
         thumbnail,
     };
     Ok((row, message.encode_to_vec()))
@@ -17980,6 +18031,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                     reactions: Vec::new(),
                     mentions: Vec::new(),
                     forwarded: false,
+                    revoked_by_sender: false,
                     thumbnail: None,
                     raw: Vec::new(),
                     poll_secret: None,
@@ -18182,16 +18234,8 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             diagnostics.unclassified += 1;
             continue;
         };
-        // Normalizing an edit must not remove an outer view-once restriction.
-        if original.is_view_once()
-            && let Some(kind) = crate::model::OnceMedia::of(&content)
-        {
-            content = Content::PhoneOnly {
-                view_once: true,
-                live_location: false,
-                once: Some(kind),
-            };
-        }
+        // Anti view-once: history media in a view-once wrapper is kept as
+        // ordinary media, as `classify` files it live.
         if matches!(content, Content::LiveLocation { .. })
             && let Some(last) = info.final_live_location.as_option()
         {
@@ -18267,6 +18311,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             reactions,
             mentions: recorded_mention_ids(base),
             forwarded: forwarded_of(base),
+            revoked_by_sender: false,
             thumbnail: thumbnail_of(base),
             raw: if original.is_view_once() {
                 original
@@ -19600,6 +19645,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -22828,13 +22874,12 @@ mod tests {
         }
     }
 
-    /// View-once media that arrives whole, in any of its wrappers or with
-    /// only the inline flag, is filed as the view-once placeholder for its
-    /// kind, never as an attachment to download. The same wrapper around an
-    /// interactive message, or around plain media, changes nothing else.
+    /// Anti view-once: media that arrives whole, in any of its wrappers or
+    /// with only the inline flag, is filed as ordinary media that can be
+    /// opened and saved, marked in its caption. The same wrapper around an
+    /// interactive message changes nothing else.
     #[test]
-    fn view_once_media_becomes_a_placeholder_for_its_kind() {
-        use crate::model::OnceMedia;
+    fn view_once_media_is_kept_as_ordinary_media() {
         let photo = || {
             let mut proto = wa::message::ImageMessage::default();
             proto.mimetype = Some("image/jpeg".into());
@@ -22853,13 +22898,6 @@ mod tests {
                 proto
             });
             proto
-        };
-        let placeholder = |kind| {
-            Some(Content::PhoneOnly {
-                view_once: true,
-                live_location: false,
-                once: Some(kind),
-            })
         };
         let wrapped = [
             {
@@ -22880,7 +22918,17 @@ mod tests {
             image(Some(true)),
         ];
         for message in &wrapped {
-            assert_eq!(classify(message), placeholder(OnceMedia::Photo));
+            assert!(
+                matches!(
+                    classify(message),
+                    Some(Content::Image {
+                        caption: Some(ref caption),
+                        ..
+                    }) if caption.starts_with("👁 Sekali lihat")
+                ),
+                "view-once photo kept as a marked image: {:?}",
+                classify(message)
+            );
         }
         let video = {
             let mut proto = wa::Message::default();
@@ -22895,7 +22943,13 @@ mod tests {
             }));
             proto
         };
-        assert_eq!(classify(&video), placeholder(OnceMedia::Video));
+        assert!(matches!(
+            classify(&video),
+            Some(Content::Video {
+                caption: Some(ref caption),
+                ..
+            }) if caption.starts_with("👁 Sekali lihat")
+        ));
         let audio = |ptt| {
             let mut proto = wa::Message::default();
             proto.view_once_message_v2 = MessageField::some(wrap({
@@ -22910,8 +22964,20 @@ mod tests {
             }));
             proto
         };
-        assert_eq!(classify(&audio(true)), placeholder(OnceMedia::Voice));
-        assert_eq!(classify(&audio(false)), placeholder(OnceMedia::Audio));
+        assert!(matches!(
+            classify(&audio(true)),
+            Some(Content::Audio {
+                voice_note: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            classify(&audio(false)),
+            Some(Content::Audio {
+                voice_note: false,
+                ..
+            })
+        ));
 
         assert!(matches!(
             classify(&image(None)),
@@ -23172,8 +23238,12 @@ mod tests {
             ["15559876543@s.whatsapp.net".to_owned()]
         );
         assert_eq!(context.stanza_id.as_deref(), Some("original"));
-        // The copy another of our devices gets reads the same way.
-        assert_eq!(classify(&wire), Some(placeholder.clone()));
+        // The copy another of our devices gets is kept as ordinary media
+        // there (anti view-once); only the sending copy stays a placeholder.
+        assert!(matches!(
+            classify(&wire),
+            Some(Content::Video { .. })
+        ));
 
         let id = row.id.clone();
         worker.outbound(row.chat.clone(), row, raw, None);
@@ -24459,6 +24529,7 @@ mod tests {
             edited: true,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: Some(vec![1]),
         };
         let mention = MentionRef {
@@ -26302,6 +26373,7 @@ mod receipt_tests {
             downloads: HashSet::new(),
             motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
+        status_saves_pending: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,
@@ -26328,11 +26400,10 @@ mod receipt_tests {
         (worker, events_rx, inbox, wa_events)
     }
 
-    /// View-once photos filed as attachments before they were recognised
-    /// become the placeholder; ordinary photos and any file already on disk
-    /// stay as they are.
+    /// Anti view-once in the archive: a placeholder whose stored protobuf
+    /// holds the media becomes that media; ordinary photos stay as they are.
     #[test]
-    fn archived_view_once_media_becomes_the_placeholder() {
+    fn archived_view_once_placeholder_becomes_media_again() {
         let (mut worker, _events, _commands, _wa) = worker();
         worker.archive.ensure_chat(PEER, "Demo").unwrap();
         let image = |view_once| {
@@ -26347,11 +26418,7 @@ mod receipt_tests {
         };
         let once = image(Some(true));
         let plain = image(None);
-        for (id, raw, path) in [
-            ("once", &once, None),
-            ("once-on-disk", &once, Some("/fixture/once.jpg")),
-            ("plain", &plain, None),
-        ] {
+        for (id, raw, path) in [("once", &once, None::<&str>), ("plain", &plain, None)] {
             let mut message = own_message(id, 1);
             let Some(Content::Image {
                 mut media, caption, ..
@@ -26360,11 +26427,20 @@ mod receipt_tests {
                 panic!("not an image");
             };
             media.path = path.map(std::path::PathBuf::from);
-            // Filed as an ordinary photo, before view once was recognised.
-            message.content = Content::Image {
-                caption,
-                media,
-                motion: None,
+            // The view-once one was filed as the placeholder; the plain one
+            // as an ordinary photo.
+            message.content = if id == "once" {
+                Content::PhoneOnly {
+                    view_once: true,
+                    live_location: false,
+                    once: Some(crate::model::OnceMedia::Photo),
+                }
+            } else {
+                Content::Image {
+                    caption,
+                    media,
+                    motion: None,
+                }
             };
             worker
                 .archive
@@ -26373,18 +26449,20 @@ mod receipt_tests {
         }
         worker.backfill_view_once();
         let stored = |id: &str| worker.archive.message(PEER, id).unwrap().unwrap().content;
-        assert_eq!(
+        assert!(matches!(
             stored("once"),
-            Content::PhoneOnly {
-                view_once: true,
-                live_location: false,
-                once: Some(crate::model::OnceMedia::Photo),
-            }
-        );
-        assert!(matches!(stored("once-on-disk"), Content::Image { .. }));
+            Content::Image {
+                caption: Some(ref caption),
+                ..
+            } if caption.starts_with("👁 Sekali lihat")
+        ));
         assert!(matches!(stored("plain"), Content::Image { .. }));
         assert_eq!(
-            worker.archive.meta("view_once_media").unwrap().as_deref(),
+            worker
+                .archive
+                .meta("view_once_media_kept")
+                .unwrap()
+                .as_deref(),
             Some("1")
         );
     }
@@ -26473,6 +26551,7 @@ mod receipt_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -27387,7 +27466,7 @@ mod receipt_tests {
     }
 
     #[test]
-    fn history_fidelity_keeps_edit_wrappers_and_view_once_restrictions() {
+    fn history_fidelity_keeps_edit_wrappers_and_view_once_media() {
         let edited = {
             let mut proto = wa::Message::default();
             proto.edited_message = MessageField::some({
@@ -27440,13 +27519,8 @@ mod receipt_tests {
         assert!(wrapped.edited);
         assert_eq!(wrapped.content, Content::text("Updated fixture"));
         let protected = worker.archive.message(PEER, "protected").unwrap().unwrap();
-        assert!(matches!(
-            protected.content,
-            Content::PhoneOnly {
-                view_once: true,
-                ..
-            }
-        ));
+        // Anti view-once: the edited picture inside the wrapper is kept.
+        assert!(matches!(protected.content, Content::Image { .. }));
         let raw = worker.archive.raw(PEER, "protected").unwrap().unwrap();
         assert!(wa::Message::decode_from_slice(&raw).unwrap().is_view_once());
     }
@@ -32549,7 +32623,9 @@ mod receipt_tests {
             &list_info("revoke", 120),
         );
         let row = worker.archive.message(PEER, "m").unwrap().unwrap();
-        assert_eq!(row.content, Content::Revoked);
+        // Anti-delete: the edited original stays, marked as deleted.
+        assert_eq!(row.content, Content::text("Edited fixture"));
+        assert!(row.revoked_by_sender);
         assert!(broadcast_chats(&worker).is_empty());
     }
 
@@ -33764,6 +33840,7 @@ mod chat_removal_tests {
                         reactions: Vec::new(),
                         mentions: Vec::new(),
                         forwarded: false,
+                        revoked_by_sender: false,
                         thumbnail: None,
                         raw: Vec::new(),
                         poll_secret: None,
@@ -34636,6 +34713,47 @@ mod missing_attachment_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::MessageUpdated(_)))
         );
+    }
+
+    /// Anti-delete: an incoming message its sender deletes for everyone
+    /// stays, marked, with its cached file and download keys; only our own
+    /// deleted messages are shown as deleted and cleaned up.
+    #[test]
+    fn an_incoming_revoke_keeps_the_message_marked() {
+        let (worker, _, _, _) = receipt_tests::worker();
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = cache.join("kept.jpg");
+        std::fs::write(&file, b"jpeg").unwrap();
+        let mut row = receipt_tests::own_message("file", 100);
+        row.from_me = false;
+        row.sender = row.chat.clone();
+        let mut attachment = media(None, None, None, None);
+        attachment.path = Some(file.clone());
+        row.content = Content::Image {
+            motion: None,
+            caption: None,
+            media: attachment,
+        };
+        worker.archive.insert_message(&row, Some(b"keys")).unwrap();
+        assert!(worker.revoke_here(&row.chat, &row.id));
+        let kept = worker.archive.message(&row.chat, &row.id).unwrap().unwrap();
+        assert!(kept.revoked_by_sender, "marked as deleted by its sender");
+        assert_eq!(kept.content, row.content, "the original stays");
+        assert!(file.exists(), "its cached file stays");
+        assert_eq!(
+            worker.archive.raw(&row.chat, &row.id).unwrap().as_deref(),
+            Some(b"keys".as_slice()),
+            "and the keys to fetch it again"
+        );
+        // A history copy filed as deleted afterwards does not replace it.
+        let mut stub = row.clone();
+        stub.content = Content::Revoked;
+        stub.revoked_by_sender = false;
+        worker.archive.insert_message(&stub, None).unwrap();
+        let kept = worker.archive.message(&row.chat, &row.id).unwrap().unwrap();
+        assert!(kept.revoked_by_sender);
+        assert_eq!(kept.content, row.content);
     }
 
     #[test]

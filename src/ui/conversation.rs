@@ -7704,6 +7704,20 @@ fn footer_width(
         ui.painter()
             .bidi_layout_no_wrap(
                 crate::i18n::gettext(locale, "edited").into_owned(),
+                font.clone(),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+            + 4.0
+    } else {
+        0.0
+    };
+    // Anti-delete: a kept message its sender deleted says so in its footer.
+    let revoked = if message.revoked_by_sender {
+        ui.painter()
+            .bidi_layout_no_wrap(
+                crate::i18n::gettext(locale, "🚫 deleted by sender").into_owned(),
                 font,
                 Color32::WHITE,
             )
@@ -7731,7 +7745,7 @@ fn footer_width(
     // grows that bubble's footer by one slot each.
     let marks =
         if starred { FOOTER_MARK_SLOT } else { 0.0 } + if pinned { FOOTER_MARK_SLOT } else { 0.0 };
-    time + edited + not_sent + if message.from_me { 19.0 } else { 0.0 } + marks
+    time + edited + revoked + not_sent + if message.from_me { 19.0 } else { 0.0 } + marks
 }
 
 /// Whether the message's time and ticks sit over its picture rather than
@@ -7976,8 +7990,15 @@ fn footer(
     let edited = message.edited.then(|| {
         ui.painter().bidi_layout_no_wrap(
             crate::i18n::gettext(view.locale, "edited").into_owned(),
-            font,
+            font.clone(),
             palette.dim,
+        )
+    });
+    let revoked = message.revoked_by_sender.then(|| {
+        ui.painter().bidi_layout_no_wrap(
+            crate::i18n::gettext(view.locale, "🚫 deleted by sender").into_owned(),
+            font,
+            palette.danger,
         )
     });
     // A red dot alone does not say what went wrong or what to do. The word
@@ -7993,6 +8014,7 @@ fn footer(
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
     let width = time.size().x
         + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
+        + revoked.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
         + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
         + tick_width;
     let rect = match slot {
@@ -8046,6 +8068,14 @@ fn footer(
             pos2(x, rect.center().y - edited.size().y / 2.0),
             edited,
             palette.dim,
+        );
+    }
+    if let Some(revoked) = revoked {
+        x -= revoked.size().x + 4.0;
+        ui.painter().galley(
+            pos2(x, rect.center().y - revoked.size().y / 2.0),
+            revoked,
+            palette.danger,
         );
     }
     if let Some(failed) = failed {
@@ -10466,6 +10496,7 @@ fn carousel_row(message: &Message, index: usize, card: &crate::model::Interactiv
         edited: message.edited,
         mentions: message.mentions.clone(),
         forwarded: false,
+        revoked_by_sender: false,
         thumbnail: None,
     }
 }
@@ -14784,6 +14815,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let mut second = first.clone();
@@ -15245,6 +15277,7 @@ END:VCARD"
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -15368,6 +15401,7 @@ END:VCARD"
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
             history_order: None,
         }
@@ -16916,6 +16950,7 @@ END:VCARD"
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let mut widths = Vec::new();
@@ -17178,6 +17213,7 @@ mod reaction_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }

@@ -370,6 +370,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chats", "participants", "TEXT NOT NULL DEFAULT '[]'"),
     ("chats", "read_only", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "forwarded", "INTEGER NOT NULL DEFAULT 0"),
+    // Anti-delete: the sender deleted it for everyone and this copy was kept.
+    ("messages", "revoked_by_sender", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "delivered_at", "INTEGER"),
     ("messages", "read_at", "INTEGER"),
     ("chats", "read_through", "INTEGER"),
@@ -537,11 +539,11 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
 }
 
 /// The columns [`searched_message`] reads, in its order.
-const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
+const SEARCH_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender";
 
 /// The same columns without the preview blob, for rows whose preview is
 /// never drawn.
-const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order";
+const BARE_COLUMNS: &str = "chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, NULL AS thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender";
 
 /// The text a search looks in: text, captions, file names, poll questions,
 /// contact names and places, one per line. `Content::text_matching` previews
@@ -636,6 +638,7 @@ fn searched_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         edited: row.get(10)?,
         mentions: serde_json::from_str(&mentions).unwrap_or_default(),
         forwarded: row.get(13)?,
+        revoked_by_sender: row.get(17)?,
         thumbnail: row.get(11)?,
     })
 }
@@ -1844,8 +1847,8 @@ impl Archive {
         let unread = self.unread_of_both(&lid_chat, &phone_chat)?;
         let copies = self.duplicate_copies(&lid_chat, &phone_chat)?;
         transaction.execute(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list)
-             SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list
+            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list, revoked_by_sender)
+             SELECT ?2, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, broadcast_list, revoked_by_sender
              FROM messages WHERE chat = ?1 AND (
                 timestamp > COALESCE((SELECT through FROM chat_removals WHERE chat = ?2), -1)
                 OR EXISTS (SELECT 1 FROM stars s
@@ -1863,6 +1866,7 @@ impl Archive {
                 mentions = CASE WHEN excluded.edited > messages.edited OR messages.mentions = '[]'
                     THEN excluded.mentions ELSE messages.mentions END,
                 forwarded = MAX(messages.forwarded, excluded.forwarded),
+                revoked_by_sender = MAX(messages.revoked_by_sender, excluded.revoked_by_sender),
                 delivered_at = COALESCE(messages.delivered_at, excluded.delivered_at),
                 read_at = COALESCE(messages.read_at, excluded.read_at),
                 history_order = COALESCE(messages.history_order, excluded.history_order),
@@ -2217,12 +2221,18 @@ impl Archive {
         // Preparing this costs more than running it: it compiles the checks of
         // every index on the table.
         let mut insert = self.connection.prepare_cached(
-            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
+            "INSERT INTO messages (chat, id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, raw, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19, ?20)
              ON CONFLICT(chat, id) DO UPDATE SET
                 history_order = COALESCE(excluded.history_order, messages.history_order),
                 sender_name = COALESCE(excluded.sender_name, sender_name),
-                content = excluded.content,
+                content = CASE
+                    WHEN messages.revoked_by_sender = 1
+                        AND json_valid(excluded.content)
+                        AND json_extract(excluded.content, '$.kind') = 'revoked'
+                    THEN messages.content
+                    ELSE excluded.content
+                END,
                 status = CASE
                     WHEN messages.status > excluded.status AND excluded.status <> ?18
                     THEN messages.status
@@ -2233,11 +2243,18 @@ impl Archive {
                     WHEN excluded.reactions = '[]' THEN messages.reactions
                     ELSE excluded.reactions
                 END,
-                edited = excluded.edited,
+                edited = CASE
+                    WHEN messages.revoked_by_sender = 1
+                        AND json_valid(excluded.content)
+                        AND json_extract(excluded.content, '$.kind') = 'revoked'
+                    THEN messages.edited
+                    ELSE excluded.edited
+                END,
                 raw = COALESCE(excluded.raw, raw),
                 thumbnail = COALESCE(excluded.thumbnail, thumbnail),
                 mentions = excluded.mentions,
                 forwarded = excluded.forwarded,
+                revoked_by_sender = MAX(messages.revoked_by_sender, excluded.revoked_by_sender),
                 delivered_at = COALESCE(delivered_at, excluded.delivered_at),
                 read_at = COALESCE(read_at, excluded.read_at)",
         )?;
@@ -2265,6 +2282,7 @@ impl Archive {
             // An explicit failure still writes over a further state.
             status_rank(Delivery::Failed),
             message.history_order,
+            message.revoked_by_sender,
         ])?;
         if matches!(message.content, Content::Image { motion: None, .. }) {
             self.connection
@@ -2286,7 +2304,7 @@ impl Archive {
         limit: usize,
     ) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender
              FROM messages
              WHERE chat = ?1 AND (timestamp < ?2 OR (timestamp = ?2 AND (COALESCE(history_order, 9223372036854775807), rowid) <
                  (SELECT COALESCE(history_order, 9223372036854775807), rowid
@@ -2320,6 +2338,7 @@ impl Archive {
                     edited: row.get(9)?,
                     mentions: serde_json::from_str(&mentions).unwrap_or_default(),
                     forwarded: row.get(12)?,
+                    revoked_by_sender: row.get(16)?,
                     thumbnail: row.get(10)?,
                 })
             })?;
@@ -2449,7 +2468,7 @@ impl Archive {
         limit: usize,
     ) -> Result<Vec<Message>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+            "SELECT id, sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender
              FROM messages
              WHERE chat = ?1 AND timestamp >= ?2 AND (timestamp < ?3 OR (timestamp = ?3 AND (COALESCE(history_order, 9223372036854775807), rowid) <
                  (SELECT COALESCE(history_order, 9223372036854775807), rowid
@@ -2483,6 +2502,7 @@ impl Archive {
                     edited: row.get(9)?,
                     mentions: serde_json::from_str(&mentions).unwrap_or_default(),
                     forwarded: row.get(12)?,
+                    revoked_by_sender: row.get(16)?,
                     thumbnail: row.get(10)?,
                 })
             },
@@ -3372,7 +3392,7 @@ impl Archive {
 
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
         let mut statement = self.connection.prepare(
-            "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order
+            "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender
              FROM messages WHERE chat = ?1 AND id = ?2",
         )?;
         statement
@@ -3400,6 +3420,7 @@ impl Archive {
                     edited: row.get(8)?,
                     mentions: serde_json::from_str(&mentions).unwrap_or_default(),
                     forwarded: row.get(11)?,
+                    revoked_by_sender: row.get(15)?,
                     thumbnail: row.get(9)?,
                 })
             })
@@ -3554,6 +3575,20 @@ impl Archive {
         }
         batch.commit()?;
         Ok(changed)
+    }
+
+    /// Anti-delete: marks an incoming message its sender deleted for
+    /// everyone, keeping its content, protobuf and cached media as they are.
+    /// False when the archive has no such message, or it is already shown as
+    /// deleted (nothing was kept to mark).
+    pub fn mark_revoked_by_sender(&self, chat: &str, id: &str) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE messages SET revoked_by_sender = 1
+             WHERE chat = ?1 AND id = ?2 AND from_me = 0
+               AND NOT (json_valid(content) AND json_extract(content, '$.kind') = 'revoked')",
+            params![chat, id],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Shows a message we are deleting for everyone as deleted, keeping its
@@ -3760,7 +3795,13 @@ impl Archive {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 sender_name = COALESCE(excluded.sender_name, statuses.sender_name),
-                content = excluded.content,
+                content = CASE
+                    WHEN messages.revoked_by_sender = 1
+                        AND json_valid(excluded.content)
+                        AND json_extract(excluded.content, '$.kind') = 'revoked'
+                    THEN messages.content
+                    ELSE excluded.content
+                END,
                 background = COALESCE(excluded.background, statuses.background),
                 viewed = statuses.viewed",
             params![
@@ -4439,6 +4480,7 @@ pub(crate) mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -8234,6 +8276,7 @@ mod sticker_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -8431,6 +8474,7 @@ mod media_path_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }

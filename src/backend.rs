@@ -691,6 +691,11 @@ pub enum Command {
     FetchStatusMedia {
         id: String,
     },
+    /// Saves a status post into the download folder, fetching its media
+    /// first when it has not downloaded yet.
+    SaveStatus {
+        id: String,
+    },
     /// Internal: a status we posted went out, under `session`.
     StatusPosted {
         session: u64,

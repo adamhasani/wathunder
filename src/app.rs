@@ -1981,6 +1981,7 @@ impl App {
             .unwrap_or_else(|| match settings.theme {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
+                ThemeChoice::MonoSilver => Palette::mono_silver(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
@@ -9411,7 +9412,7 @@ impl App {
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let preference = self.settings.cached_palette().map_or_else(
             || match self.settings.theme {
-                ThemeChoice::Dark => egui::ThemePreference::Dark,
+                ThemeChoice::Dark | ThemeChoice::MonoSilver => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
                 // Messages follows the system's appearance, as Messages does.
                 ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
@@ -9458,7 +9459,9 @@ impl App {
             }
         };
         let palette = self.settings.cached_palette().unwrap_or_else(|| {
-            if self.settings.theme == ThemeChoice::Messages {
+            if self.settings.theme == ThemeChoice::MonoSilver {
+                Palette::mono_silver()
+            } else if self.settings.theme == ThemeChoice::Messages {
                 if dark {
                     Palette::messages()
                 } else {
@@ -9862,6 +9865,9 @@ impl App {
                 if self.status_videos_asked.insert(id.clone()) {
                     self.backend.send(Command::FetchStatusMedia { id });
                 }
+            }
+            Action::SaveStatus { id } => {
+                self.backend.send(Command::SaveStatus { id });
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
@@ -20091,6 +20097,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let arrives = |app: &mut App, id: &str| {
@@ -27359,6 +27366,7 @@ mod tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -35655,6 +35663,7 @@ mod name_tests {
                 id: "15550001111@s.whatsapp.net".into(),
             }],
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         assert_eq!(app.message_text(&message), "ciao @Carmine");
@@ -35975,6 +35984,7 @@ mod app_lock_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         }
     }
@@ -37083,6 +37093,7 @@ mod app_lock_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         let second_msg = Message {
@@ -37290,6 +37301,7 @@ mod app_lock_tests {
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
+            revoked_by_sender: false,
             thumbnail: None,
         };
         multi.apply_backend_event(

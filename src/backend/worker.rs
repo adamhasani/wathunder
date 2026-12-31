@@ -1560,6 +1560,7 @@ pub async fn run(
         first_names_recovered,
         first_names_recovering: false,
         bot_names_asked: HashSet::new(),
+        bot_personas: HashMap::new(),
         stars_recovered,
         stars_recovering: false,
         wasa_roots_recovered,
@@ -2339,6 +2340,10 @@ struct Worker {
     first_names_recovering: bool,
     /// Bot chats whose profile name was asked this session.
     bot_names_asked: HashSet<String>,
+    /// Persona ids the bot profiles named for this account, by bot chat:
+    /// a direct bot prompt carries the account's own persona, and the
+    /// hardcoded default is not every account's.
+    bot_personas: HashMap<String, String>,
     /// The phone's stars from before WAThunder followed them were replayed.
     stars_recovered: bool,
     /// That replay is running.
@@ -9600,8 +9605,9 @@ impl Worker {
             Command::BotNames {
                 generation,
                 names,
+                personas,
                 failed,
-            } => self.bot_names(generation, names, failed),
+            } => self.bot_names(generation, names, personas, failed),
             Command::MuseName {
                 generation,
                 id,
@@ -12090,6 +12096,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(chat.as_str()).cloned(),
             chat,
             jid,
             id,
@@ -12201,6 +12208,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(chat.as_str()).cloned(),
             chat,
             jid,
             id,
@@ -12267,6 +12275,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(chat.as_str()).cloned(),
             chat,
             jid,
             id,
@@ -12363,6 +12372,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(to_chat.as_str()).cloned(),
             to_chat,
             jid,
             id,
@@ -12389,6 +12399,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(to_chat.as_str()).cloned(),
             to_chat,
             jid,
             id,
@@ -15112,6 +15123,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            self.bot_personas.get(chat.as_str()).cloned(),
             chat,
             jid,
             id,
@@ -15557,6 +15569,7 @@ fn apply_ephemeral_expiration(message: &mut wa::Message, expiration: Option<u32>
 async fn send_outgoing(
     client: Arc<Client>,
     commands: mpsc::UnboundedSender<Command>,
+    bot_persona: Option<String>,
     chat: ChatId,
     jid: Jid,
     id: String,
@@ -15608,7 +15621,7 @@ async fn send_outgoing(
             // A native bot (Meta AI, Muse) only answers a direct chat that
             // carries its messageSecret, persona and `<bot>` stanza node;
             // a plain DM stanza is accepted and silently never answered.
-            let node = bot_replies::prepare_direct_bot(&mut message, &jid);
+            let node = bot_replies::prepare_direct_bot(&mut message, &jid, bot_persona.as_deref());
             options = options.with_extra_stanza_nodes(vec![node]);
         }
         if let Some(expiration) = ephemeral_expiration {
@@ -26772,6 +26785,7 @@ mod receipt_tests {
             first_names_recovered: true,
             first_names_recovering: false,
             bot_names_asked: HashSet::new(),
+            bot_personas: HashMap::new(),
             stars_recovered: true,
             stars_recovering: false,
             wasa_roots_recovered: true,

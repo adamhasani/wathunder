@@ -10,14 +10,16 @@
 use super::*;
 
 impl Worker {
-    /// Asks the bot profile for every bot chat that has no name yet.
+    /// Asks the bot profile for every bot chat: its name while it has
+    /// none, and always its persona id, which a direct prompt carries and
+    /// which is this account's own, not a hardcoded default.
     pub(super) fn ask_bot_names(&mut self) {
         let Ok(chats) = self.archive.chats() else {
             return;
         };
         let ids: Vec<String> = chats
             .into_iter()
-            .filter(needs_bot_name)
+            .filter(|chat| crate::model::is_bot(&chat.id))
             .map(|chat| chat.id)
             .collect();
         self.ask_bot_names_for(ids);
@@ -63,29 +65,32 @@ impl Worker {
                     return;
                 }
             };
-            let (names, failed): (Vec<(String, String)>, bool) =
-                match client.query_usync(query).await {
-                    Ok(response) => (
-                        response
-                            .users
-                            .iter()
-                            .filter_map(|user| {
-                                let id = user.id.as_ref()?.to_non_ad().to_string();
-                                match user.protocol(UsyncProtocolKind::Bot)? {
-                                    UsyncProtocolResult::Bot(UsyncOutcome::Value(profile)) => {
-                                        Some((id, profile.name.to_string()))
-                                    }
-                                    _ => None,
-                                }
-                            })
-                            .collect(),
-                        false,
-                    ),
-                    Err(error) => {
-                        log::warn!("could not read bot names: {error}");
-                        (Vec::new(), true)
+            let (names, personas, failed) = match client.query_usync(query).await {
+                Ok(response) => {
+                    let mut names = Vec::new();
+                    let mut personas = Vec::new();
+                    for user in &response.users {
+                        let Some(id) = user.id.as_ref().map(|id| id.to_non_ad().to_string())
+                        else {
+                            continue;
+                        };
+                        let Some(UsyncProtocolResult::Bot(UsyncOutcome::Value(profile))) =
+                            user.protocol(UsyncProtocolKind::Bot)
+                        else {
+                            continue;
+                        };
+                        names.push((id.clone(), profile.name.to_string()));
+                        if !profile.persona_id.trim().is_empty() {
+                            personas.push((id, profile.persona_id.to_string()));
+                        }
                     }
-                };
+                    (names, personas, false)
+                }
+                Err(error) => {
+                    log::warn!("could not read bot names: {error}");
+                    (Vec::new(), Vec::new(), true)
+                }
+            };
             let muse = muse.filter(|muse| !has_name(&names, muse));
             if !failed {
                 log::info!("bot names: {} of {asked} named", names.len());
@@ -93,6 +98,7 @@ impl Worker {
             let _ = commands.send(Command::BotNames {
                 generation,
                 names,
+                personas,
                 failed,
             });
             // Muse's bot profile is often empty; its name is in an A/B prop,
@@ -139,6 +145,7 @@ impl Worker {
         &mut self,
         generation: u64,
         names: Vec<(String, String)>,
+        personas: Vec<(String, String)>,
         failed: bool,
     ) {
         if generation != self.privacy_generation {
@@ -148,6 +155,11 @@ impl Worker {
             self.bot_names_asked.clear();
             return;
         }
+        for (id, persona) in personas {
+            if crate::model::is_bot(&id) && !persona.trim().is_empty() {
+                self.bot_personas.insert(id, persona.trim().to_owned());
+            }
+        }
         for (id, name) in names {
             let name = name.trim();
             if name.is_empty() || !crate::model::is_bot(&id) {
@@ -156,7 +168,10 @@ impl Worker {
             let Ok(Some(chat)) = self.archive.chat(&id) else {
                 continue;
             };
-            if chat.name != name && self.archive.rename_chat(&id, name).is_ok() {
+            if needs_bot_name(&chat)
+                && chat.name != name
+                && self.archive.rename_chat(&id, name).is_ok()
+            {
                 self.emit_chat(&id);
             }
         }
@@ -199,6 +214,7 @@ mod tests {
         worker.bot_names(
             generation,
             vec![(bot.to_owned(), " Fixture AI ".to_owned())],
+            Vec::new(),
             false,
         );
         let chat = worker.archive.chat(bot).unwrap().unwrap();
@@ -218,11 +234,13 @@ mod tests {
         worker.bot_names(
             generation,
             vec![(person.to_owned(), "Bot".to_owned())],
+            Vec::new(),
             false,
         );
         worker.bot_names(
             generation + 1,
             vec![(bot.to_owned(), "Other".to_owned())],
+            Vec::new(),
             false,
         );
         assert_ne!(worker.archive.chat(person).unwrap().unwrap().name, "Bot");
@@ -237,7 +255,7 @@ mod tests {
     async fn a_failed_bot_name_query_is_asked_again() {
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
         worker.bot_names_asked.insert("1@bot".to_owned());
-        worker.bot_names(worker.privacy_generation, Vec::new(), true);
+        worker.bot_names(worker.privacy_generation, Vec::new(), Vec::new(), true);
         assert!(worker.bot_names_asked.is_empty());
     }
 
@@ -276,6 +294,7 @@ mod tests {
         worker.bot_names(
             generation,
             vec![(muse.to_owned(), "Profile".to_owned())],
+            Vec::new(),
             false,
         );
         worker.bot_names_asked.insert(muse.to_owned());

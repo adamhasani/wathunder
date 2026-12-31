@@ -23,6 +23,7 @@ const UNREADABLE: &str = "Meta AI reply";
 pub(super) fn prepare_direct_bot(
     message: &mut wa::Message,
     bot: &Jid,
+    account_persona: Option<&str>,
 ) -> whatsapp_rust::wacore_binary::Node {
     let context = message.message_context_info.get_or_insert_default();
     if context
@@ -33,27 +34,38 @@ pub(super) fn prepare_direct_bot(
         context.message_secret = Some(rand::random::<[u8; 32]>().to_vec());
     }
     let meta = context.bot_metadata.get_or_insert_default();
-    // The library adds capability_metadata only when bot_metadata is unset;
-    // setting persona alone here suppressed it, and a bot prompt without it
-    // is accepted and never answered.
-    if meta.capability_metadata.is_unset() {
+    // Baileys/WA Web send no capability_metadata for Meta AI; an empty one
+    // is not what the official client sends. Muse's library path adds its
+    // own, and setting persona here would suppress it, so keep it for Muse.
+    if bot.user_base() == "1807055946647697" && meta.capability_metadata.is_unset() {
         meta.capability_metadata = MessageField::some(wa::BotCapabilityMetadata::default());
     }
     if meta.persona_id.as_deref().is_none_or(str::is_empty) {
-        meta.persona_id = Some(match bot.user_base() {
-            // Muse (Hatch) and Meta AI default personas, as Baileys ships.
-            "1807055946647697" => "1807055946647697$1".to_owned(),
-            _ => "867051314767696$760019659443059".to_owned(),
-        });
+        meta.persona_id = Some(
+            account_persona
+                .map(str::trim)
+                .filter(|persona| !persona.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| match bot.user_base() {
+                    // Muse (Hatch) and Meta AI default personas, as Baileys ships.
+                    "1807055946647697" => "1807055946647697$1".to_owned(),
+                    _ => "867051314767696$760019659443059".to_owned(),
+                }),
+        );
     }
     let mut node =
         whatsapp_rust::NodeBuilder::new("bot").attr("agent_engagement_type", "direct_chat");
-    // Hatch/Muse and sidechat bots omit persona_type; Meta AI is "default".
-    if !matches!(
-        bot.user_base(),
-        "1807055946647697" | "2942131436135992" | "867051314767696555"
-    ) {
-        node = node.attr("persona_type", "default");
+    // Baileys getBotPersonaType: Hatch/Muse and sidechat omit persona_type,
+    // Meta AI and the business assistant are "default", the AI hub "1p",
+    // every other bot "ugc".
+    let persona_type = match bot.user_base() {
+        "1807055946647697" | "2942131436135992" | "867051314767696555" => None,
+        "867051314767696" | "718584497008509" => Some("default"),
+        "1807055946647698" => Some("1p"),
+        _ => Some("ugc"),
+    };
+    if let Some(persona_type) = persona_type {
+        node = node.attr("persona_type", persona_type);
     }
     node.build()
 }
@@ -464,7 +476,7 @@ mod tests {
             let mut message = wa::Message::default();
             message.conversation = Some("hi".into());
             let bot: Jid = jid.parse().unwrap();
-            let node = prepare_direct_bot(&mut message, &bot);
+            let node = prepare_direct_bot(&mut message, &bot, None);
             let context = message.message_context_info.as_option().unwrap();
             assert_eq!(context.message_secret.as_deref().map(<[u8]>::len), Some(32));
             assert_eq!(
@@ -474,12 +486,13 @@ mod tests {
                     .and_then(|meta| meta.persona_id.as_deref()),
                 Some(persona)
             );
-            assert!(
+            assert_eq!(
                 context
                     .bot_metadata
                     .as_option()
                     .is_some_and(|meta| meta.capability_metadata.is_set()),
-                "capability metadata rides along"
+                jid.starts_with("1807055946647697"),
+                "capability metadata only for Muse, as Baileys sends none"
             );
             assert_eq!(node.tag, "bot");
             assert_eq!(

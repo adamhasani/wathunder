@@ -296,6 +296,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            None,
             chat,
             jid,
             id,

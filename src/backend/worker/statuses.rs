@@ -230,7 +230,8 @@ impl Worker {
                 download_failed: false,
             viewers: Vec::new(),
             };
-            if self.archive.put_status(&status).is_err() {
+            if let Err(error) = self.archive.put_status(&status) {
+                log::warn!("could not store a history status update: {error}");
                 continue;
             }
             let _ = self.archive.set_status_raw(&status.id, &message.raw);
@@ -908,6 +909,7 @@ impl Worker {
         tokio::spawn(send_outgoing(
             client,
             self.commands.clone(),
+            None,
             sender,
             jid,
             message_id,

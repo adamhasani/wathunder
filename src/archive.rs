@@ -3874,10 +3874,9 @@ impl Archive {
              ON CONFLICT(id) DO UPDATE SET
                 sender_name = COALESCE(excluded.sender_name, statuses.sender_name),
                 content = CASE
-                    WHEN messages.revoked_by_sender = 1
-                        AND json_valid(excluded.content)
+                    WHEN json_valid(excluded.content)
                         AND json_extract(excluded.content, '$.kind') = 'revoked'
-                    THEN messages.content
+                    THEN statuses.content
                     ELSE excluded.content
                 END,
                 background = COALESCE(excluded.background, statuses.background),

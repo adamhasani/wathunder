@@ -782,6 +782,8 @@ pub enum Command {
     BotNames {
         generation: u64,
         names: Vec<(String, String)>,
+        /// Persona ids the profiles named, by bot chat.
+        personas: Vec<(String, String)>,
         failed: bool,
     },
     /// Internal: Muse's name from its A/B prop, for its chat while unnamed;

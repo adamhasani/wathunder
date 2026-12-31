@@ -124,7 +124,8 @@ fn existing_redirected_key(
         Ok(bytes) => Zeroizing::new(bytes),
         Err(keyring_core::Error::NoEntry) => return Ok(None),
         Err(error) => {
-            return Err(keyring_error(error)).context("Unlock your OS keyring and restart WAThunder");
+            return Err(keyring_error(error))
+                .context("Unlock your OS keyring and restart WAThunder");
         }
     };
     let mut key = Zeroizing::new([0; 32]);
@@ -204,7 +205,8 @@ fn copy_archive_key_in(
             return Ok(());
         }
         Err(error) => {
-            return Err(keyring_error(error)).context("Unlock your OS keyring and restart WAThunder");
+            return Err(keyring_error(error))
+                .context("Unlock your OS keyring and restart WAThunder");
         }
     };
     let new_entry = store
@@ -234,7 +236,9 @@ fn copy_archive_key_in(
 pub fn forget_archive_key(identity: &str) -> Result<()> {
     let store = platform_store()?;
     for service in [SERVICE, LEGACY_SERVICE] {
-        let entry = store.build(service, identity, None).map_err(keyring_error)?;
+        let entry = store
+            .build(service, identity, None)
+            .map_err(keyring_error)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => {}
             Err(error) => return Err(keyring_error(error)),
@@ -280,6 +284,7 @@ fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
         as std::sync::Arc<dyn CredentialStoreApi>)
 }
 
+#[cfg(test)]
 fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<[u8; 32]>> {
     key_from_entries(path, entry, None)
 }
@@ -349,7 +354,8 @@ fn legacy_key(
         Ok(secret) => Zeroizing::new(secret),
         Err(keyring_core::Error::NoEntry) => return Ok(None),
         Err(error) => {
-            return Err(keyring_error(error)).context("Unlock your OS keyring and restart WAThunder");
+            return Err(keyring_error(error))
+                .context("Unlock your OS keyring and restart WAThunder");
         }
     };
     ensure!(
@@ -359,8 +365,7 @@ fn legacy_key(
     let mut key = Zeroizing::new([0; 32]);
     key.copy_from_slice(&secret);
     // Verify before copying: only migrate a key that opens this archive.
-    read_only(path, &key)
-        .context("The archive could not be unlocked with its OS keyring key")?;
+    read_only(path, &key).context("The archive could not be unlocked with its OS keyring key")?;
     entry
         .set_secret(key.as_ref())
         .map_err(keyring_error)
@@ -672,7 +677,6 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
     }
-
 
     #[test]
     fn legacy_service_key_migrates_instead_of_prompting_start_over() {

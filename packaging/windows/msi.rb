@@ -3,7 +3,7 @@
 #
 #   ruby packaging/windows/msi.rb PAYLOAD PACKAGE VERSION [ARCH]
 #
-# PAYLOAD holds zapfast.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.md and
+# PAYLOAD holds wathunder.exe, README.md, LICENSE, THIRD-PARTY-NOTICES.md and
 # zapfast-installer.txt. ARCH is x64 or arm64; without it, it comes from
 # NATIVE_PACKAGES_TARGET. Needs WiX 5 and its Util extension:
 #

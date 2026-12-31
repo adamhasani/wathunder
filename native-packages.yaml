@@ -126,8 +126,8 @@ nfpm:
 windows:
   signing:
     provider: azure-artifact-signing
-    description: ZapFast
-    publisher: PlentyLabs UG (haftungsbeschränkt) & Co. KG
+    description: WAThunder
+    publisher: Adam Hasani
 targets:
   macos-universal:
     platform: macos
@@ -148,7 +148,7 @@ targets:
       local: dist/windows-input-x86_64-pc-windows-msvc
     native:
       command: [ruby, packaging/windows/msi.rb, '@PAYLOAD@', '@PACKAGE@', '@VERSION@']
-      output: 'zapfast-@TAG@-x86_64-pc-windows-msvc.msi'
+      output: 'wathunder-@TAG@-x86_64-pc-windows-msvc.msi'
   windows-arm64:
     platform: windows
     arch: arm64
@@ -158,7 +158,7 @@ targets:
       local: dist/windows-input-aarch64-pc-windows-msvc
     native:
       command: [ruby, packaging/windows/msi.rb, '@PAYLOAD@', '@PACKAGE@', '@VERSION@']
-      output: 'zapfast-@TAG@-aarch64-pc-windows-msvc.msi'
+      output: 'wathunder-@TAG@-aarch64-pc-windows-msvc.msi'
   linux-amd64:
     platform: linux
     arch: amd64

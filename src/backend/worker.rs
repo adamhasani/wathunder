@@ -3697,7 +3697,7 @@ impl Worker {
     }
 
     fn backfill(&mut self) {
-        const VERSION: &str = "6";
+        const VERSION: &str = "7";
         if self.archive.meta("derived").ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
@@ -16575,6 +16575,7 @@ impl BaseMessage for wa::Message {
         peel!(view_once_message_v2_extension);
         peel!(document_with_caption_message);
         peel!(edited_message);
+        peel!(bot_forwarded_message);
         current
     }
 }

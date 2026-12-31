@@ -2375,12 +2375,42 @@ struct RowLine {
 
 /// Paints a chat row's highlight, avatar, name, time and badges.
 
-/// Paints a line as a blur: the same glyphs at small offsets, faint, with
-/// no crisp centre copy, so shapes show but words do not. No GPU blur.
+/// Paints a line censored, the way a blur extension does: no glyphs at
+/// all, only soft word-shaped bars where the words would be, layered from
+/// a wide faint halo to a denser core so the edges melt like a real blur.
+/// Nothing readable survives, and there is no doubled-text look.
 fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egui::Color32) {
-    let faint = color.gamma_multiply(0.30);
-    for (dx, dy) in [(-1.6, 0.0), (1.6, 0.0), (0.0, -1.2), (0.0, 1.2), (-1.1, -0.9), (1.1, 0.9)] {
-        line.paint(ui, pos2(at.x + dx, at.y + dy), faint);
+    let size = line.size();
+    if size.x < 4.0 || size.y < 4.0 {
+        return;
+    }
+    // Word-like segments across the line's width, lengths varied by a
+    // fixed pattern so rows do not all censor identically.
+    let height = (size.y * 0.52).clamp(5.0, 9.0);
+    let top = at.y + (size.y - height) / 2.0;
+    let mut x = at.x;
+    let end = at.x + size.x;
+    let mut step = 0usize;
+    while x < end - 6.0 {
+        let word: f32 = [34.0, 22.0, 48.0, 18.0, 40.0, 27.0, 55.0, 24.0][step % 8];
+        step += 1;
+        let width = word.min(end - x);
+        // Halo to core: each layer narrower and denser, like a blur kernel.
+        for (grow, alpha) in [
+            (3.2, 0.10),
+            (2.2, 0.16),
+            (1.3, 0.24),
+            (0.5, 0.34),
+            (0.0, 0.44),
+        ] {
+            let rect = Rect::from_min_max(
+                pos2(x - grow, top - grow * 0.7),
+                pos2(x + width + grow, top + height + grow * 0.7),
+            );
+            ui.painter()
+                .rect_filled(rect, height / 2.0 + grow, color.gamma_multiply(alpha));
+        }
+        x += width + 7.0;
     }
 }
 

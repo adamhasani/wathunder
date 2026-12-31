@@ -33,6 +33,12 @@ pub(super) fn prepare_direct_bot(
         context.message_secret = Some(rand::random::<[u8; 32]>().to_vec());
     }
     let meta = context.bot_metadata.get_or_insert_default();
+    // The library adds capability_metadata only when bot_metadata is unset;
+    // setting persona alone here suppressed it, and a bot prompt without it
+    // is accepted and never answered.
+    if meta.capability_metadata.is_unset() {
+        meta.capability_metadata = MessageField::some(wa::BotCapabilityMetadata::default());
+    }
     if meta.persona_id.as_deref().is_none_or(str::is_empty) {
         meta.persona_id = Some(match bot.user_base() {
             // Muse (Hatch) and Meta AI default personas, as Baileys ships.
@@ -40,8 +46,8 @@ pub(super) fn prepare_direct_bot(
             _ => "867051314767696$760019659443059".to_owned(),
         });
     }
-    let mut node = whatsapp_rust::NodeBuilder::new("bot")
-        .attr("agent_engagement_type", "direct_chat");
+    let mut node =
+        whatsapp_rust::NodeBuilder::new("bot").attr("agent_engagement_type", "direct_chat");
     // Hatch/Muse and sidechat bots omit persona_type; Meta AI is "default".
     if !matches!(
         bot.user_base(),
@@ -91,13 +97,22 @@ pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
 /// media, actions) contributes nothing rather than leaking markup.
 fn unified_parts(data: &[u8]) -> Vec<String> {
     use base64::Engine;
-    let json = serde_json::from_slice::<serde_json::Value>(data).ok().or_else(|| {
-        let text = std::str::from_utf8(data).ok()?.trim();
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .ok()?;
-        serde_json::from_slice(&decoded).ok()
-    });
+    let json = serde_json::from_slice::<serde_json::Value>(data)
+        .ok()
+        .and_then(|value| match value {
+            // Some replies double-encode: a JSON string holding the document.
+            serde_json::Value::String(inner) => {
+                serde_json::from_str(&inner).ok().or(Some(serde_json::Value::String(inner)))
+            }
+            other => Some(other),
+        })
+        .or_else(|| {
+            let text = std::str::from_utf8(data).ok()?.trim();
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .ok()?;
+            serde_json::from_slice(&decoded).ok()
+        });
     let Some(json) = json else {
         return Vec::new();
     };
@@ -119,12 +134,10 @@ fn collect_unified(value: &serde_json::Value, parts: &mut Vec<String>) {
             // Muse replies ride the same unified payload with other
             // primitive names; any text-bearing primitive that is not an
             // HTML card reads as text.
-            if (kind.contains("Markdown")
-                || kind.contains("TextUX")
-                || kind.contains("Text")
-                || kind.contains("Paragraph"))
-                && !kind.contains("Html")
-            {
+            // Any primitive carrying markdown/text reads as text, whatever
+            // its type name (Muse and Meta AI name theirs differently);
+            // HTML cards stay out so markup never leaks into the chat.
+            if !kind.contains("Html") && !kind.contains("Code") {
                 if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
                     parts.push(text.trim_end().to_owned());
                     return;
@@ -460,6 +473,13 @@ mod tests {
                     .as_option()
                     .and_then(|meta| meta.persona_id.as_deref()),
                 Some(persona)
+            );
+            assert!(
+                context
+                    .bot_metadata
+                    .as_option()
+                    .is_some_and(|meta| meta.capability_metadata.is_set()),
+                "capability metadata rides along"
             );
             assert_eq!(node.tag, "bot");
             assert_eq!(

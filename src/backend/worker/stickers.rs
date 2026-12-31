@@ -33,12 +33,40 @@ fn digest_of_hash(hash: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether an action carries enough to fetch the sticker from the CDN.
+/// A favorite action may carry only the CDN `url` (with its media key) and
+/// no `direct_path`; the url's path and query are the direct path, so those
+/// favorites fetch too instead of being dropped as unfetchable.
 fn fetchable(action: &wa::sync_action_value::StickerAction) -> bool {
-    action
+    direct_path_of(action).is_some()
+        || (action.media_key.is_none() && action.url.as_deref().is_some_and(|url| !url.is_empty()))
+}
+
+/// The direct path an action names, derived from its CDN url when the
+/// action carries no explicit one.
+fn direct_path_of(action: &wa::sync_action_value::StickerAction) -> Option<String> {
+    if let Some(path) = action
         .direct_path
         .as_deref()
-        .is_some_and(|path| !path.is_empty())
-        || (action.media_key.is_none() && action.url.as_deref().is_some_and(|url| !url.is_empty()))
+        .filter(|path| !path.is_empty())
+    {
+        return Some(path.to_owned());
+    }
+    let url = action.url.as_deref().filter(|url| !url.is_empty())?;
+    let after_host = url.split("://").nth(1)?;
+    let slash = after_host.find('/')?;
+    let path = &after_host[slash..];
+    // Only media CDN paths are direct paths; a plain static url is fetched
+    // by the url itself.
+    path.starts_with("/v/").then(|| path.to_owned())
+}
+
+/// Whether an action carries any CDN references worth keeping, even ones
+/// that cannot fetch by themselves yet.
+fn has_references(action: &wa::sync_action_value::StickerAction) -> bool {
+    fetchable(action)
+        || action.media_key.is_some()
+        || action.file_enc_sha256.is_some()
+        || action.url.as_deref().is_some_and(|url| !url.is_empty())
 }
 
 /// A download error without the CDN paths and tokens it may quote.
@@ -161,7 +189,7 @@ const RECEIVED_SHELF: usize = 1000;
 
 /// Archive marker: favorites the phone synced before WAThunder followed them
 /// have been replayed.
-pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v2";
+pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v3";
 
 /// The phone's "Keep chats archived" lives in RegularLow too, and syncs
 /// from before WAThunder followed it consumed it, so it needs the same replay.
@@ -179,15 +207,24 @@ fn staged_favorite(dir: &Path) -> std::io::Result<tempfile::TempPath> {
 /// the phone has no media key for) needs to be fetched at all.
 struct FavoriteDownload {
     action: wa::sync_action_value::StickerAction,
+    direct_path: Option<String>,
     file_sha256: Vec<u8>,
+}
+
+impl FavoriteDownload {
+    fn new(action: wa::sync_action_value::StickerAction, file_sha256: Vec<u8>) -> Self {
+        let direct_path = direct_path_of(&action);
+        Self {
+            action,
+            direct_path,
+            file_sha256,
+        }
+    }
 }
 
 impl Downloadable for FavoriteDownload {
     fn direct_path(&self) -> Option<&str> {
-        self.action
-            .direct_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
+        self.direct_path.as_deref()
     }
 
     fn media_key(&self) -> Option<&[u8]> {
@@ -984,7 +1021,7 @@ impl Worker {
         }
         let at = if stamped > 0 { stamped } else { now_millis() };
         // Removing a favorite carries no references; keep the ones we know.
-        let action = fetchable(&update.action).then(|| update.action.encode_to_vec());
+        let action = has_references(&update.action).then(|| update.action.encode_to_vec());
         if let Err(error) =
             self.archive
                 .set_favorite_sticker(&hash, favorite, at, action.as_deref(), true)
@@ -1044,14 +1081,18 @@ impl Worker {
             .flatten()
             .and_then(|known| known.action)
             .and_then(|raw| wa::sync_action_value::StickerAction::decode_from_slice(&raw).ok());
+        let mut seen_paths = HashSet::new();
         let candidates: Vec<FavoriteDownload> = stored
             .into_iter()
             .chain(self.sticker_references(&hash))
             .filter(fetchable)
-            .map(|action| FavoriteDownload {
-                action,
-                file_sha256: file_sha256.clone(),
+            .filter(|action| {
+                seen_paths.insert(
+                    direct_path_of(action)
+                        .unwrap_or_else(|| action.url.clone().unwrap_or_default()),
+                )
             })
+            .map(|action| FavoriteDownload::new(action, file_sha256.clone()))
             .collect();
         if candidates.is_empty() {
             log::warn!(
@@ -1215,7 +1256,7 @@ impl Worker {
     /// so asking again on this connection would only spend the rate limit.
     fn favorite_recently_gone(&self, hash: &str) -> bool {
         self.archive
-            .meta(&format!("favorite_sticker_gone:{hash}"))
+            .meta(&format!("favorite_sticker_gone_v2:{hash}"))
             .ok()
             .flatten()
             .and_then(|at| at.parse::<u64>().ok())
@@ -1280,7 +1321,7 @@ impl Worker {
                     "a favorite sticker is no longer on WhatsApp's servers; asking again in a week"
                 );
                 let _ = self.archive.set_meta(
-                    &format!("favorite_sticker_gone:{hash}"),
+                    &format!("favorite_sticker_gone_v2:{hash}"),
                     &crate::util::now().to_string(),
                 );
             }
@@ -1290,6 +1331,10 @@ impl Worker {
                 redacted(&error)
             ),
         }
+        // A slot just freed: start the next favorites now instead of
+        // waiting for the five-second tick, which made a long favorites
+        // list crawl in at two stickers per tick.
+        self.pump_favorite_stickers();
     }
 
     /// Favorites saved on the phone before WAThunder followed them, and the
@@ -1341,6 +1386,7 @@ impl Worker {
             return;
         }
         self.favorites_recovered = true;
+        self.fetch_missing_favorites();
         for key in [FAVORITES_RECOVERED, UNARCHIVE_SETTING_RECOVERED] {
             if let Err(error) = self.archive.set_meta(key, "complete") {
                 log::warn!("could not record the chat settings replay: {error}");
@@ -4122,10 +4168,8 @@ mod tests {
         action.direct_path = None;
         action.url = Some("https://static.whatsapp.net/sticker?id=1".into());
         assert!(fetchable(&action));
-        let download = FavoriteDownload {
-            action,
-            file_sha256: digest_of_hash(&hash).expect("digest"),
-        };
+        let download =
+            FavoriteDownload::new(action, digest_of_hash(&hash).expect("digest"));
         use sha2::{Digest, Sha256};
         assert_eq!(download.file_sha256(), Some(&Sha256::digest(&bytes)[..]));
         assert_eq!(

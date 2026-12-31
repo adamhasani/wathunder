@@ -27,7 +27,11 @@ impl Worker {
         if self.wasa_roots_recovering || !matches!(self.status, LinkStatus::Connected) {
             return;
         }
-        if !self.wasa_roots_recovered {
+        // Every connection, not once ever: the WASA root rotates on the
+        // phone, and a store holding a retired root encrypts prompts the
+        // bot silently never answers. The archive marker only records
+        // that a replay once completed.
+        if !self.wasa_replayed_connection {
             self.spawn_wasa_roots_resync();
         } else if self.wasa_bot_failure_pending {
             self.recover_wasa_roots_on_bot_failure();
@@ -100,6 +104,7 @@ impl Worker {
         }
         log::info!("Muse/WASA bot keys synced from the phone");
         self.wasa_roots_recovered = true;
+        self.wasa_replayed_connection = true;
         self.wasa_bot_failure_pending = false;
         if let Err(error) = self.archive.set_meta(WASA_ROOTS_RECOVERED, "complete") {
             log::warn!("could not record the WASA root replay: {error}");

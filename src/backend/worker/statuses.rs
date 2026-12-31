@@ -169,6 +169,30 @@ impl Worker {
     }
 
 
+    /// Asks the phone for the current status feed on every connection.
+    /// The INITIAL_STATUS_V3 chunk is not resent on an ordinary reconnect,
+    /// and a post made on the phone while this device was away (our own
+    /// included) otherwise never reaches Updates. The answer arrives as a
+    /// history chunk carrying the status@broadcast conversation, which
+    /// `file_history` files like the initial feed.
+    pub(super) fn request_status_feed(&mut self) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let Ok(jid) = "status@broadcast".parse::<Jid>() else {
+            return;
+        };
+        tokio::spawn(async move {
+            match client
+                .fetch_message_history(&jid, "", false, crate::util::now(), 100)
+                .await
+            {
+                Ok(_) => log::info!("asked the phone for the current status feed"),
+                Err(error) => log::warn!("could not ask for the status feed: {error}"),
+            }
+        });
+    }
+
     /// Files the status posts a history chunk carries. WhatsApp sends the
     /// current feed in the INITIAL_STATUS_V3 chunk as the status@broadcast
     /// conversation; dropping that conversation (as every other broadcast

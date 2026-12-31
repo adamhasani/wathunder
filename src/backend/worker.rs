@@ -1564,6 +1564,7 @@ pub async fn run(
         stars_recovered,
         stars_recovering: false,
         wasa_roots_recovered,
+        wasa_replayed_connection: false,
         wasa_roots_recovering: false,
         wasa_bot_failure_resynced: false,
         wasa_bot_failure_pending: false,
@@ -2350,6 +2351,9 @@ struct Worker {
     stars_recovering: bool,
     /// True once `regular_high` has been replayed for WASA root secrets.
     wasa_roots_recovered: bool,
+    /// True once `regular_high` was replayed on this connection; the WASA
+    /// root rotates, so each connection replays it again.
+    wasa_replayed_connection: bool,
     /// True while that WASA root snapshot replay is running.
     wasa_roots_recovering: bool,
     /// True once an undecryptable bot reply triggered a fallback snapshot
@@ -5342,7 +5346,9 @@ impl Worker {
                 self.ask_bot_names();
                 self.recover_stars();
                 self.wasa_bot_failure_resynced = false;
+                self.wasa_replayed_connection = false;
                 self.recover_wasa_roots();
+                self.request_status_feed();
                 self.retry_waiting_placeholders();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
@@ -15617,12 +15623,42 @@ async fn send_outgoing(
         }
         let message_id = whatsapp_rust::MessageId::new(&id).map_err(|error| error.to_string())?;
         let mut options = SendOptions::default().with_message_id(message_id);
-        if jid.is_bot() {
-            // A native bot (Meta AI, Muse) only answers a direct chat that
+        if jid.is_bot() && !whatsapp_rust::is_muse_bot_jid(&jid) {
+            // A native bot (Meta AI) only answers a direct chat that
             // carries its messageSecret, persona and `<bot>` stanza node;
             // a plain DM stanza is accepted and silently never answered.
+            // Muse is prepared by the library itself (secret, persona,
+            // capability, WASA encryption) exactly as in 0.23.1, when its
+            // replies arrived; adding our own stanza on top is a variable
+            // that path never had.
             let node = bot_replies::prepare_direct_bot(&mut message, &jid, bot_persona.as_deref());
             options = options.with_extra_stanza_nodes(vec![node]);
+        }
+        if whatsapp_rust::is_muse_bot_jid(&jid) {
+            // The WASA root secret rotates on the phone; a store holding a
+            // retired root encrypts happily and the bot silently never
+            // answers (one tick). Replay `regular_high` before every Muse
+            // prompt so the active root is the phone's current one. Bot
+            // prompts are rare; a failed replay still tries the send.
+            match client
+                .resync_app_state(
+                    [whatsapp_rust::WAPatchName::RegularHigh],
+                    whatsapp_rust::AppStateResyncMode::Snapshot,
+                )
+                .await
+            {
+                Ok(report)
+                    if report
+                        .synced
+                        .contains(&whatsapp_rust::WAPatchName::RegularHigh) =>
+                {
+                    log::info!("WASA root refreshed from the phone before Muse prompt");
+                }
+                Ok(_) => log::warn!("regular_high replay incomplete before Muse prompt"),
+                Err(error) => {
+                    log::warn!("regular_high replay failed before Muse prompt: {error}")
+                }
+            }
         }
         if let Some(expiration) = ephemeral_expiration {
             options = options.with_ephemeral_expiration(expiration);
@@ -26789,6 +26825,7 @@ mod receipt_tests {
             stars_recovered: true,
             stars_recovering: false,
             wasa_roots_recovered: true,
+            wasa_replayed_connection: true,
             wasa_roots_recovering: false,
             wasa_bot_failure_resynced: false,
             wasa_bot_failure_pending: false,

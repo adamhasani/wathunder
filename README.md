@@ -8,22 +8,24 @@
 > (MIT), with extra features: anti-delete, anti view-once, status
 > posting and saving, a full sticker panel, HD-original downloads,
 > Meta AI chat, Mono Silver and WA iPhone Liquid Glass themes, and
-> self-update from this repository. Everything below describes the
-> upstream app WAThunder is built on; upstream names and links are
-> kept for credit.
+> self-update from this repository.
+>
+> WAThunder is an independent project, not affiliated with or
+> endorsed by WhatsApp LLC or Meta. WhatsApp is a trademark of
+> WhatsApp LLC.
 
 <p align="center"><strong>WhatsApp, native and fast.</strong><br>A lightweight WhatsApp app for Linux, macOS, and Windows.</p>
 
 <p align="center">
-  <a href="https://zapfast.rocks/download/"><strong>Download</strong></a> ·
-  <a href="https://zapfast.rocks/getting-started/">Getting started</a> ·
-  <a href="https://zapfast.rocks/using-zapfast/">User guide</a> ·
+  <a href="https://github.com/adamhasani/wathunder/releases"><strong>Download</strong></a> ·
+  <a href="https://github.com/adamhasani/wathunder#readme">Getting started</a> ·
+  <a href="https://github.com/adamhasani/wathunder#readme">User guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-00a884" alt="Built with Rust"></a>
-  <a href="https://zapfast.rocks/download/"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
+  <a href="https://github.com/adamhasani/wathunder/releases"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-00a884" alt="MIT license"></a>
 </p>
 
@@ -34,7 +36,7 @@ companion device through
 [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) and has no browser
 engine. In our Linux test it opens in under a second and uses about 200 MB of
 idle RAM, against 1.13 GB for WhatsApp Web.
-[See the measurements](https://zapfast.rocks/benchmarks/).
+See the measurements in the upstream project.
 
 The interface is available in English, Chinese (Simplified and Traditional),
 Arabic, Czech, Dutch, French, German, Hebrew, Indonesian, Italian, Javanese,
@@ -72,15 +74,15 @@ https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
 On Linux and macOS, run:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
 ```
 
 On Linux it adds Plenty's signed package repository and installs ZapFast,
 so it updates with your system; on a Mac it uses Homebrew. On Windows, run
-the installer from the [Download page](https://zapfast.rocks/download/#windows).
+the installer from the [Download page](https://github.com/adamhasani/wathunder/releases).
 If none of that fits, the Download page has
-[every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work),
-and [Getting started](https://zapfast.rocks/getting-started/) shows how to
+[every other way to install](https://github.com/adamhasani/wathunder/releases),
+and [Getting started](https://github.com/adamhasani/wathunder#readme) shows how to
 build from source.
 
 ## Link your phone
@@ -94,24 +96,24 @@ build from source.
 
 The link survives restarts, and your phone does not need to stay online to
 read what ZapFast has already stored. See
-[Getting started](https://zapfast.rocks/getting-started/) for the full
-walkthrough and [How it links](https://zapfast.rocks/how-it-links/) for the
+[Getting started](https://github.com/adamhasani/wathunder#readme) for the full
+walkthrough and [How it links](https://github.com/adamhasani/wathunder/how-it-links/) for the
 details.
 
 ## Guides and help
 
-The complete guide lives at **[zapfast.rocks](https://zapfast.rocks/)**.
+The complete guide lives at **[github.com/adamhasani/wathunder](https://github.com/adamhasani/wathunder/)**.
 
 | You want to… | Read |
 |---|---|
-| Know what ZapFast does and does not do yet | [What is ZapFast?](https://zapfast.rocks/what-is-zapfast/) |
-| Link your phone or build from source | [Getting started](https://zapfast.rocks/getting-started/) |
-| Learn messages, stickers, polls, and shortcuts | [Using ZapFast](https://zapfast.rocks/using-zapfast/) |
-| Find settings, stored files, encryption, the app lock, and updates | [Settings and files](https://zapfast.rocks/settings-and-files/) |
-| Make your own theme | [Making a theme](https://zapfast.rocks/themes/) |
-| Understand what stays on this computer | [How it links](https://zapfast.rocks/how-it-links/) |
-| Understand account risk | [Account safety](https://zapfast.rocks/what-is-zapfast/#account-safety) |
-| Report a bug or propose a feature | Read [Contributing](CONTRIBUTING.md), then use the [issue forms](https://github.com/crmne/zapfast/issues/new/choose). |
+| Know what ZapFast does and does not do yet | [What is ZapFast?](https://github.com/adamhasani/wathunder/what-is-zapfast/) |
+| Link your phone or build from source | [Getting started](https://github.com/adamhasani/wathunder#readme) |
+| Learn messages, stickers, polls, and shortcuts | [Using ZapFast](https://github.com/adamhasani/wathunder#readme) |
+| Find settings, stored files, encryption, the app lock, and updates | [Settings and files](https://github.com/adamhasani/wathunder/settings-and-files/) |
+| Make your own theme | [Making a theme](https://github.com/adamhasani/wathunder#readme) |
+| Understand what stays on this computer | [How it links](https://github.com/adamhasani/wathunder/how-it-links/) |
+| Understand account risk | [Account safety](https://github.com/adamhasani/wathunder/what-is-zapfast/#account-safety) |
+| Report a bug or propose a feature | Read [Contributing](CONTRIBUTING.md), then use the [issue forms](https://github.com/adamhasani/wathunder/issues/new/choose). |
 
 ## Contributing
 
@@ -156,9 +158,9 @@ Licensed under the [MIT License](LICENSE).
 
 ## Star history
 
-<a href="https://www.star-history.com/?repos=crmne%2Fzapfast&amp;type=date">
+<a href="https://www.star-history.com/?repos=adamhasani%2Fwathunder&amp;type=date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=crmne/zapfast&amp;type=date&amp;theme=dark">
-    <img alt="ZapFast GitHub stars over time" src="https://api.star-history.com/chart?repos=crmne/zapfast&amp;type=date">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=adamhasani/wathunder&amp;type=date&amp;theme=dark">
+    <img alt="ZapFast GitHub stars over time" src="https://api.star-history.com/chart?repos=adamhasani/wathunder&amp;type=date">
   </picture>
 </a>

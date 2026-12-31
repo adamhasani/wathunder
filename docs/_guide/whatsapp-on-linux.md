@@ -35,7 +35,7 @@ Web and its Chromium processes. [See the measurements](/benchmarks/).
 Run this in a terminal:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
 ```
 
 It adds Plenty's signed package repository to apt, dnf, zypper or pacman and
@@ -75,7 +75,7 @@ the way WhatsApp Web does.
 
 ### How do I use WhatsApp on Ubuntu?
 
-Run `curl -fsSL https://zapfast.rocks/install | sh` in a terminal, open
+Run `curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh` in a terminal, open
 ZapFast from your apps, and scan the QR code with your phone under **Linked devices**.
 
 ### Does my phone need to stay on?
@@ -88,7 +88,7 @@ online.
 ### Is it free?
 
 Yes. ZapFast is open source under the MIT licence, and the code is
-[on GitHub](https://github.com/crmne/zapfast).
+[on GitHub](https://github.com/adamhasani/wathunder).
 
 ### Is it safe for my account?
 

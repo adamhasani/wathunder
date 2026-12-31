@@ -15,10 +15,10 @@ seo:
     height: 630
 permalink: /
 download:
-  linux_command: curl -fsSL https://zapfast.rocks/install | sh
-  macos: https://github.com/crmne/zapfast/releases/download/v{version}/zapfast-v{version}-macos-universal.dmg
-  windows: https://github.com/crmne/zapfast/releases/download/v{version}/zapfast-v{version}-x86_64-pc-windows-msvc.msi
-  windows_arm: https://github.com/crmne/zapfast/releases/download/v{version}/zapfast-v{version}-aarch64-pc-windows-msvc.msi
+  linux_command: curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
+  macos: https://github.com/adamhasani/wathunder/releases/download/v{version}/zapfast-v{version}-macos-universal.dmg
+  windows: https://github.com/adamhasani/wathunder/releases/download/v{version}/zapfast-v{version}-x86_64-pc-windows-msvc.msi
+  windows_arm: https://github.com/adamhasani/wathunder/releases/download/v{version}/zapfast-v{version}-aarch64-pc-windows-msvc.msi
 ---
 
 {::nomarkdown}

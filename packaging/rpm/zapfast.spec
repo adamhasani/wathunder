@@ -15,8 +15,8 @@ Release:        1%{?dist}
 %endif
 Summary:        Fast native WhatsApp client
 License:        MIT
-URL:            https://zapfast.rocks
-Source0:        https://github.com/crmne/zapfast/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+URL:            https://github.com/adamhasani/wathunder
+Source0:        https://github.com/adamhasani/wathunder/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 
 # ring compiles its own C, and LTO objects in its archive leave the link
 # without ring_core_* symbols, as on Arch.
@@ -99,4 +99,4 @@ install -Dm755 contrib/omarchy/zapfast-theme %{buildroot}%{_datadir}/zapfast/oma
 
 %changelog
 * @DATE@ Carmine Paolino <carmine@paolino.me> - @VERSION@-1
-- ZapFast @VERSION@: https://github.com/crmne/zapfast/releases/tag/v@VERSION@
+- ZapFast @VERSION@: https://github.com/adamhasani/wathunder/releases/tag/v@VERSION@

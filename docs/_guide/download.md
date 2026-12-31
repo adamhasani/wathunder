@@ -9,7 +9,7 @@ seo:
 {% assign v = site.zapfast_version %}
 {% assign name = site.release_asset_prefix %}
 {% assign app = site.release_app_name %}
-{% assign base = "https://github.com/crmne/zapfast/releases/download/v" | append: v %}
+{% assign base = "https://github.com/adamhasani/wathunder/releases/download/v" | append: v %}
 
 The current version is **v{{ v }}**.
 
@@ -18,7 +18,7 @@ The current version is **v{{ v }}**.
 Run this in a terminal:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
 ```
 
 It adds Plenty's signed package repository at `pkgs.plenty.is` to apt, dnf,
@@ -37,7 +37,7 @@ glibc, but its PipeWire is too old.
 Run the same command in Terminal:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
 ```
 
 With [Homebrew](https://brew.sh) it installs {{ app }} through Homebrew.
@@ -73,7 +73,7 @@ These install one release by hand. Most don't update with your system:
 {{ app }} tells you when a new version is out (see
 [Updates](/settings-and-files/#updates)). Every file is listed with its
 SHA-256 in [checksums.txt]({{ base }}/checksums.txt). Older versions are on
-the [releases page](https://github.com/crmne/zapfast/releases).
+the [releases page](https://github.com/adamhasani/wathunder/releases).
 
 ### Mac disk image
 

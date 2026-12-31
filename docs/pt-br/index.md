@@ -40,7 +40,7 @@ do seu sistema.
 Rode isto num terminal:
 
 ```sh
-curl -fsSL https://zapfast.rocks/install | sh
+curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
 ```
 
 O comando adiciona o repositório de pacotes assinado da Plenty ao apt, dnf,
@@ -80,7 +80,7 @@ do mesmo jeito que o WhatsApp Web.
 
 ### Como usar o WhatsApp no Ubuntu?
 
-Rode `curl -fsSL https://zapfast.rocks/install | sh` num terminal, abra o
+Rode `curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh` num terminal, abra o
 ZapFast pelos seus apps e escaneie o QR code com o celular em **Dispositivos conectados**.
 
 ### O celular precisa ficar ligado?
@@ -93,7 +93,7 @@ celular ficar online.
 ### É gratuito?
 
 Sim. O ZapFast é código aberto, sob a licença MIT, e o código está
-[no GitHub](https://github.com/crmne/zapfast).
+[no GitHub](https://github.com/adamhasani/wathunder).
 
 ### É seguro para a minha conta?
 

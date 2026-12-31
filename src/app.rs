@@ -25362,7 +25362,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.update = Some(crate::updates::Release {
             version: "99.0.0".into(),
-            url: "https://github.com/crmne/zapfast/releases/latest".into(),
+            url: "https://github.com/adamhasani/wathunder/releases/latest".into(),
             published_at: None,
         });
         app.update_support = Some(Err("Use your package manager".into()));

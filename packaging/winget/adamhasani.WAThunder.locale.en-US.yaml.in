@@ -1,16 +1,16 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 
-PackageIdentifier: crmne.ZapFast
+PackageIdentifier: adamhasani.WAThunder
 PackageVersion: @VERSION@
 PackageLocale: en-US
 Publisher: Carmine Paolino
 PublisherUrl: https://paolino.me/
-PublisherSupportUrl: https://github.com/crmne/zapfast/issues
+PublisherSupportUrl: https://github.com/adamhasani/wathunder/issues
 Author: Carmine Paolino
 PackageName: ZapFast
-PackageUrl: https://zapfast.rocks/
+PackageUrl: https://github.com/adamhasani/wathunder/
 License: MIT
-LicenseUrl: https://github.com/crmne/zapfast/blob/v@VERSION@/LICENSE
+LicenseUrl: https://github.com/adamhasani/wathunder/blob/v@VERSION@/LICENSE
 Copyright: Copyright (c) 2026 Carmine Paolino
 ShortDescription: A fast, lightweight, native WhatsApp client
 Description: |-
@@ -24,11 +24,11 @@ Tags:
 - messenger
 - whatsapp
 - whatsapp-client
-ReleaseNotesUrl: https://github.com/crmne/zapfast/releases/tag/v@VERSION@
+ReleaseNotesUrl: https://github.com/adamhasani/wathunder/releases/tag/v@VERSION@
 Documentations:
 - DocumentLabel: Getting Started
-  DocumentUrl: https://zapfast.rocks/getting-started/
+  DocumentUrl: https://github.com/adamhasani/wathunder#readme
 - DocumentLabel: Settings and Files
-  DocumentUrl: https://zapfast.rocks/settings-and-files/
+  DocumentUrl: https://github.com/adamhasani/wathunder/settings-and-files/
 ManifestType: defaultLocale
 ManifestVersion: 1.12.0

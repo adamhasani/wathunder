@@ -1,6 +1,6 @@
 # ZapFast's last Fedora COPR build (paolino/zapfast) runs this as its %post
 # scriptlet, so COPR users move to the signed repository at pkgs.plenty.is
-# that https://zapfast.rocks/install adds. It writes the same two files the
+# that https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install adds. It writes the same two files the
 # installer's dnf branch does, from the text below, never the network:
 # /etc/yum.repos.d/plenty.repo, with repo_gpgcheck=1 and gpgkey pointing at
 # the local key, and that key (fingerprint

@@ -358,7 +358,7 @@ jobs:
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           files: dist/*
-          name: ZapFast ${{ github.ref_name }}
+          name: WAThunder ${{ github.ref_name }}
           body_path: release-notes.md
           generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}

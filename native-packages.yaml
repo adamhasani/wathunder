@@ -25,8 +25,8 @@ libraries:
     rpm: libstdc++.so.6()(64bit)
 nfpm:
   name: zapfast
-  maintainer: Carmine Paolino <carmine@paolino.me>
-  homepage: https://zapfast.rocks
+  maintainer: Adam Hasani
+  homepage: https://github.com/adamhasani/wathunder
   description: Fast native WhatsApp client
   license: MIT
   provides: [fastsapp]
@@ -173,7 +173,7 @@ targets:
     # release's .zsync file for this architecture, which native-packages
     # writes beside the AppImage and attaches to the release with it.
     appimage:
-      update_information: gh-releases-zsync|crmne|zapfast|latest|zapfast-*-x86_64.AppImage.zsync
+      update_information: gh-releases-zsync|adamhasani|wathunder|latest|zapfast-*-x86_64.AppImage.zsync
     input:
       local: dist/zapfast-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz
       release_asset: zapfast-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz
@@ -188,12 +188,12 @@ targets:
     - archlinux
     - appimage
     appimage:
-      update_information: gh-releases-zsync|crmne|zapfast|latest|zapfast-*-aarch64.AppImage.zsync
+      update_information: gh-releases-zsync|adamhasani|wathunder|latest|zapfast-*-aarch64.AppImage.zsync
     input:
       local: dist/zapfast-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz
       release_asset: zapfast-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz
 release:
-  repository: crmne/zapfast
+  repository: adamhasani/wathunder
   checksums: checksums.txt
   prereleases: true
 assets:
@@ -208,7 +208,7 @@ assets:
     local: dist/zapfast-v@VERSION@-macos-universal.dmg
   SOURCE:
     file: zapfast-@VERSION@.tar.gz
-    url: https://github.com/crmne/zapfast/archive/refs/tags/v@VERSION@.tar.gz
+    url: https://github.com/adamhasani/wathunder/archive/refs/tags/v@VERSION@.tar.gz
     checksummed: false
     local: dist/zapfast-@VERSION@.tar.gz
 templates:
@@ -221,8 +221,8 @@ templates:
   arch/zapfast-git/zapfast-git.install: packaging/arch/zapfast.install
 repositories:
   homebrew:
-    url: https://github.com/crmne/homebrew-tap.git
-    push_url: https://github.com/crmne/homebrew-tap.git
+    url: https://github.com/adamhasani/homebrew-tap.git
+    push_url: https://github.com/adamhasani/homebrew-tap.git
     branch: main
     package_path: Casks
     files:

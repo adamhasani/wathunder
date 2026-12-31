@@ -5,7 +5,7 @@
 
 Fills the templates beside this script with the version, the release date and
 the MSI hashes from the release's checksums.txt, and writes them to
-OUTPUT_DIR/manifests/c/crmne/ZapFast/1.2.3, the layout of microsoft/winget-pkgs.
+OUTPUT_DIR/manifests/a/adamhasani/WAThunder/1.2.3, the layout of microsoft/winget-pkgs.
 Nothing is submitted: see PACKAGING.md. --checksums and --release-date use local
 values instead of asking GitHub, for a release that is not published yet.
 """
@@ -17,7 +17,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-REPOSITORY = "crmne/zapfast"
+REPOSITORY = "adamhasani/wathunder"
 HERE = Path(__file__).resolve().parent
 TEMPLATES = sorted(HERE.glob("*.yaml.in"))
 INSTALLERS = {
@@ -83,7 +83,7 @@ def main():
         sys.exit(f"invalid release date: {date}")
     values["RELEASE_DATE"] = date
 
-    destination = args.output / "manifests/c/crmne/ZapFast" / version
+    destination = args.output / "manifests/a/adamhasani/WAThunder" / version
     destination.mkdir(parents=True, exist_ok=True)
     for template in TEMPLATES:
         path = destination / template.name.removesuffix(".in")

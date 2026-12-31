@@ -12,7 +12,7 @@ macOS, and Windows.
 Or build from source with a recent stable [Rust](https://rustup.rs):
 
 ```sh
-git clone https://github.com/crmne/zapfast zapfast
+git clone https://github.com/adamhasani/wathunder zapfast
 cd zapfast
 cargo install --path .
 zapfast

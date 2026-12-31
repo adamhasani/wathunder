@@ -2,10 +2,10 @@ cask "zapfast" do
   version "@VERSION@"
   sha256 "@MACOS_SHA256@"
 
-  url "https://github.com/crmne/zapfast/releases/download/v#{version}/zapfast-v#{version}-macos-universal.dmg"
+  url "https://github.com/adamhasani/wathunder/releases/download/v#{version}/zapfast-v#{version}-macos-universal.dmg"
   name "ZapFast"
   desc "Native WhatsApp client"
-  homepage "https://zapfast.rocks"
+  homepage "https://github.com/adamhasani/wathunder"
 
   livecheck do
     url :url

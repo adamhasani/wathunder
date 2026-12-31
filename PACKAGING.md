@@ -7,7 +7,7 @@ Application assets and native recipes stay in `packaging/`.
 
 Version 0.13.0 introduces the ZapFast name and `zapfast` binary. Its AUR recipes
 provide and replace the corresponding FastsApp packages. The GitHub repository is
-`crmne/zapfast`, so source archives extract into `zapfast-VERSION`. Use the
+`adamhasani/wathunder`, so source archives extract into `zapfast-VERSION`. Use the
 configuration from the matching tag to rebuild an older FastsApp release.
 Existing release files keep their original names.
 
@@ -74,7 +74,7 @@ versions of each package. The AppImage is attached to the release only, and
 the AUR recipes are separate and unchanged.
 
 Each AppImage carries update information
-(`gh-releases-zsync|crmne|zapfast|latest|zapfast-*-x86_64.AppImage.zsync`, and
+(`gh-releases-zsync|adamhasani|wathunder|latest|zapfast-*-x86_64.AppImage.zsync`, and
 the same for `aarch64`), and its `.zsync` file is attached beside it, so
 AppImageUpdate and similar tools find the newest stable release and download
 only what changed. A prerelease's AppImage points at the newest stable release
@@ -94,7 +94,7 @@ Takt uses; the Takt session that set up the repositories sets them from
 - `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`: an R2 API token with Object
   Read & Write on the `pkgs` bucket alone.
 
-The install script, `docs/install` (served at zapfast.rocks/install), adds the
+The install script, `docs/install` (served at github.com/adamhasani/wathunder/install), adds the
 same repositories: the same URL, prefixes, repository name and key. Change
 them together.
 
@@ -118,7 +118,7 @@ newest build of either kind. `beta: true` on `apt`, `dnf` and `pacman` turns
 it on, with `release.prereleases: true`.
 
 Nobody gets a prerelease without asking: the stable repositories, the AUR,
-the Homebrew tap, Flathub, the Nix flake and zapfast.rocks never see one.
+the Homebrew tap, Flathub, the Nix flake and github.com/adamhasani/wathunder never see one.
 native-packages renders no recipe from `templates` for a prerelease and says
 so in the build's log, and the shared workflow skips the AUR and Homebrew
 steps. `docs/install` adds the stable repositories only.

@@ -2,19 +2,19 @@
 # Install ZapFast from its signed package repository, so it updates with
 # the rest of your system.
 #
-#   curl -fsSL https://zapfast.rocks/install | sh
-#   curl -fsSL https://zapfast.rocks/install | sh -s -- --dry-run   # print the commands, run none
+#   curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh
+#   curl -fsSL https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install | sh -s -- --dry-run   # print the commands, run none
 #
 # Linux: adds the signed "plenty" package repository at pkgs.plenty.is to
 # apt (Debian, Ubuntu and their derivatives), dnf (Fedora, RHEL and its
 # rebuilds), zypper (openSUSE) or pacman (Arch, Manjaro, Omarchy), and
 # installs the zapfast package. Other distributions get a refusal that
-# points at https://zapfast.rocks/download/.
+# points at https://github.com/adamhasani/wathunder/releases.
 #
 # macOS: brew install --cask crmne/tap/zapfast where Homebrew is, else a
 # pointer to the .dmg.
 #
-# Windows: the installer (.msi) from https://zapfast.rocks/download/.
+# Windows: the installer (.msi) from https://github.com/adamhasani/wathunder/releases.
 #
 # Options, passed after sh -s --:
 #   --dry-run            print the commands it would run, and run none
@@ -22,7 +22,7 @@
 # For tests: ZAPFAST_PKGS_URL is another package repository, signed by the
 # same key; ZAPFAST_OS_RELEASE reads another os-release file.
 #
-# This file is served as it is at https://zapfast.rocks/install. It is
+# This file is served as it is at https://raw.githubusercontent.com/adamhasani/wathunder/main/docs/install. It is
 # based on Takt's installer (https://takt.now/install), which uses the same
 # repository and key.
 #
@@ -41,8 +41,8 @@ REPO_NAME=plenty
 PACKAGE=zapfast
 KEY_FINGERPRINT=B0B95BF2B3E883399AD408210F7B5D50F63E25E8
 
-DOWNLOAD=https://zapfast.rocks/download/
-ISSUES=https://github.com/crmne/zapfast/issues
+DOWNLOAD=https://github.com/adamhasani/wathunder/releases
+ISSUES=https://github.com/adamhasani/wathunder/issues
 
 # paint wraps text in an SGR colour when stdout is a terminal and NO_COLOR
 # isn't set.

@@ -1,12 +1,12 @@
 [package]
-name = "zapfast"
-version = "0.23.3"
+name = "wathunder"
+version = "0.23.4"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "A native WhatsApp client built with Rust and egui"
-homepage = "https://zapfast.rocks"
-repository = "https://github.com/crmne/zapfast"
+description = "WAThunder: a native WhatsApp client built with Rust and egui (fork of ZapFast)"
+homepage = "https://github.com/adamhasani/wathunder"
+repository = "https://github.com/adamhasani/wathunder"
 keywords = ["whatsapp", "chat", "egui", "messaging"]
 categories = ["gui"]
 
@@ -15,7 +15,7 @@ name = "zapfast"
 path = "src/lib.rs"
 
 [[bin]]
-name = "zapfast"
+name = "wathunder"
 path = "src/main.rs"
 
 [dependencies]

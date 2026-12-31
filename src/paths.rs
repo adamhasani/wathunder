@@ -1,4 +1,4 @@
-//! Where ZapFast keeps its files.
+//! Where WAThunder keeps its files.
 //!
 //! Configuration, session state, and caches use separate standard platform
 //! directories. Clearing a cache does not remove device keys.
@@ -19,8 +19,12 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
-    /// The platform's folders, or the ones `ZAPFAST_CONFIG_DIR`,
-    /// `ZAPFAST_STATE_DIR` and `ZAPFAST_CACHE_DIR` name (#1147).
+    /// The platform's folders, or the ones `WATHUNDER_CONFIG_DIR`,
+    /// `WATHUNDER_STATE_DIR` and `WATHUNDER_CACHE_DIR` name (the old
+    /// `ZAPFAST_*` spellings still work). The folder name itself stays
+    /// "zapfast": the archive keyring identity is a digest of the folder
+    /// path, so renaming the folder would orphan the encrypted archive
+    /// and the linked session inside it.
     pub fn discover() -> Self {
         Self::platform().with_overrides(|key| std::env::var_os(key))
     }
@@ -41,15 +45,16 @@ impl AppDirs {
     }
 
     /// Each variable is the folder itself, as an absolute path: a relative one
-    /// would name another folder with every place ZapFast starts from.
+    /// would name another folder with every place WAThunder starts from.
     fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         let mut moved = false;
-        for (key, dir) in [
-            ("ZAPFAST_CONFIG_DIR", &mut self.config),
-            ("ZAPFAST_STATE_DIR", &mut self.state),
-            ("ZAPFAST_CACHE_DIR", &mut self.cache),
+        for (keys, dir) in [
+            (["WATHUNDER_CONFIG_DIR", "ZAPFAST_CONFIG_DIR"], &mut self.config),
+            (["WATHUNDER_STATE_DIR", "ZAPFAST_STATE_DIR"], &mut self.state),
+            (["WATHUNDER_CACHE_DIR", "ZAPFAST_CACHE_DIR"], &mut self.cache),
         ] {
-            if let Some(path) = lookup(key).map(PathBuf::from).filter(|p| p.is_absolute()) {
+            let found = keys.iter().find_map(|key| lookup(key));
+            if let Some(path) = found.map(PathBuf::from).filter(|p| p.is_absolute()) {
                 *dir = path;
                 moved = true;
             }
@@ -81,7 +86,7 @@ impl AppDirs {
     /// Call only after acquiring the instance guard, and never for demo runs.
     pub fn adopt_previous_names(&self) -> std::io::Result<()> {
         // Only the app's own directories move. eframe's `app.ron` stays where
-        // it is: ZapFast keeps its window in the settings and builds no eframe
+        // it is: WAThunder keeps its window in the settings and builds no eframe
         // storage to read that file (#874).
         let platform = Self::platform();
         for name in ["fastsapp", "fastwhatsapp"] {
@@ -203,7 +208,7 @@ impl AppDirs {
         if !pending.is_empty() && dest.session_db().exists() && !interrupted {
             log::warn!(
                 "single-account files beside a linked account folder are left alone: an older \
-                 ZapFast may still be installed"
+                 WAThunder may still be installed"
             );
             return Ok(());
         }
@@ -245,7 +250,7 @@ impl AppDirs {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!(
-                    "{} holds a single-account setup, but {} already exists. Nothing was moved; move one of them away and start ZapFast again",
+                    "{} holds a single-account setup, but {} already exists. Nothing was moved; move one of them away and start WAThunder again",
                     self.state.display(),
                     blocked[0].display()
                 ),
@@ -311,7 +316,7 @@ impl AppDirs {
         self.state.join("stickers")
     }
 
-    /// ZapFast's copy of the chosen chat wallpaper image. User data, so it
+    /// WAThunder's copy of the chosen chat wallpaper image. User data, so it
     /// sits beside saved stickers rather than in the cache.
     pub fn wallpaper_file(&self, extension: &str) -> PathBuf {
         self.state.join(format!("wallpaper.{extension}"))
@@ -397,7 +402,7 @@ impl AccountDirs {
         self.state.join("stickers")
     }
 
-    /// ZapFast's copy of the chosen chat wallpaper image for this account.
+    /// WAThunder's copy of the chosen chat wallpaper image for this account.
     pub fn wallpaper_file(&self, extension: &str) -> PathBuf {
         self.state.join(format!("wallpaper.{extension}"))
     }
@@ -844,7 +849,7 @@ mod tests {
         }
     }
 
-    /// An older ZapFast's files beside a linked account folder stay, whichever
+    /// An older WAThunder's files beside a linked account folder stay, whichever
     /// of its two databases it left there.
     #[test]
     fn a_linked_account_folder_takes_nothing_from_an_older_install() {

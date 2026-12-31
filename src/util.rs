@@ -1113,9 +1113,11 @@ fn plain_disc(size: usize) -> Vec<u8> {
 pub fn tray_template_rgba(size: usize) -> Vec<u8> {
     // The flat mark at every size: a template has no room for shading.
     let mut rgba = render_mark(SMALL_MARK, size).unwrap_or_else(|| plain_disc(size));
-    // The disc's green against the ink's says how much of a pixel is disc.
-    const INK: f32 = 14.0;
-    const DISC: f32 = 168.0;
+    // The silver outline's green against the black face's says how much
+    // of a pixel is mark: the template is the bubble and bolt, cut out
+    // of the black square.
+    const INK: f32 = 10.0;
+    const DISC: f32 = 200.0;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let disc = ((f32::from(pixel[1]) - INK) / (DISC - INK)).clamp(0.0, 1.0);
         pixel[3] = (f32::from(pixel[3]) * disc).round() as u8;
@@ -1942,10 +1944,13 @@ mod tests {
         let template = tray_template_rgba(size);
         let alpha = |x: usize, y: usize| template[(y * size + x) * 4 + 3];
         assert_eq!(alpha(0, 0), 0);
-        assert_eq!(alpha(32, 32), 255, "inside the bubble is disc");
-        assert_eq!(alpha(32, 4), 255, "so is the rim above it");
-        let outline = (0..32).map(|y| alpha(32, y)).min().unwrap();
-        assert!(outline < 40, "the outline is cut out: {outline}");
+        assert_eq!(alpha(32, 4), 0, "the black face is cut out");
+        assert!(alpha(32, 19) > 200, "the bubble outline stays");
+        assert_eq!(alpha(20, 32), 0, "inside the bubble is cut out");
+        assert!(
+            (24..40).any(|x| alpha(x, 32) > 200),
+            "the bolt stays"
+        );
         assert!(
             template
                 .as_chunks::<4>()

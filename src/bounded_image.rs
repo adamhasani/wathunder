@@ -26,13 +26,13 @@
 //! recognise at all (SVG), is deferred to egui_extras' own GifLoader,
 //! WebPLoader and SvgLoader, which keep rendering those unchanged.
 //! Those three stay as exposed to a pixel bomb of their own kind as before;
-//! ZapFast draws animated GIF/WebP through [`crate::animation`] (already
+//! WAThunder draws animated GIF/WebP through [`crate::animation`] (already
 //! bounded), so in practice only still JPEG/PNG reach this path.
 //!
 //! Decoding within a bound is not the whole of it. The GPU takes no texture
 //! with a side past the limit the backend reports, and egui_glow asserts on a
 //! larger one, which ends the process: a 6400x2160 screenshot picked to send
-//! took ZapFast down on a GPU that takes 4096 (#1087). So nothing decoded here
+//! took WAThunder down on a GPU that takes 4096 (#1087). So nothing decoded here
 //! is uploaded past that side. `BoundedImageLoader` scales its own decodes down
 //! to it on the decode thread; `FittedImageLoader` sits above every loader and
 //! does the same for what the others decode, GIF and WebP among them.

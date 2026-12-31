@@ -1,8 +1,16 @@
 <p align="center">
-  <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
+  <img src="docs/assets/images/logo.svg" alt="WAThunder logo" width="88" height="88">
 </p>
 
-<h1 align="center">ZapFast</h1>
+<h1 align="center">WAThunder</h1>
+
+> **WAThunder** is a fork of [ZapFast](https://github.com/crmne/zapfast)
+> (MIT), with extra features: anti-delete, anti view-once, status
+> posting and saving, a full sticker panel, HD-original downloads,
+> Meta AI chat, Mono Silver and WA iPhone Liquid Glass themes, and
+> self-update from this repository. Everything below describes the
+> upstream app WAThunder is built on; upstream names and links are
+> kept for credit.
 
 <p align="center"><strong>WhatsApp, native and fast.</strong><br>A lightweight WhatsApp app for Linux, macOS, and Windows.</p>
 

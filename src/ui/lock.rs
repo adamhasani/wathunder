@@ -15,7 +15,7 @@ pub const PASSWORD_ID: &str = "app-lock-password";
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     keys(app, ui.ctx());
-    let tagline = gettext(app.locale, "ZapFast is locked");
+    let tagline = gettext(app.locale, "WAThunder is locked");
     super::login::card(app, ui, "lock", &tagline, |app, ui| {
         match app.app_lock.forgetting {
             Forgetting::No | Forgetting::Refused => password(app, ui),
@@ -33,7 +33,7 @@ pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
     if app.accounts.iter().any(|account| account.chats_kept) {
         return gettext(
             app.locale,
-            "ZapFast could not delete the chats stored here, so the app lock stays on. Quit ZapFast, start it again, and unlink then",
+            "WAThunder could not delete the chats stored here, so the app lock stays on. Quit WAThunder, start it again, and unlink then",
         );
     }
     let key_lost = app
@@ -43,12 +43,12 @@ pub fn unlink_refused(app: &App) -> std::borrow::Cow<'static, str> {
     if key_lost {
         return gettext(
             app.locale,
-            "The key to ZapFast's message archive is missing, so it cannot be cleared. Restore the original keyring, start ZapFast again, and unlink then",
+            "The key to WAThunder's message archive is missing, so it cannot be cleared. Restore the original keyring, start WAThunder again, and unlink then",
         );
     }
     gettext(
         app.locale,
-        "ZapFast cannot read its message archive, so it cannot clear it. Unlock your keyring if it is locked, quit ZapFast, start it again, and unlink then",
+        "WAThunder cannot read its message archive, so it cannot clear it. Unlock your keyring if it is locked, quit WAThunder, start it again, and unlink then",
     )
 }
 

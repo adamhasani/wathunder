@@ -24,7 +24,18 @@ pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
 
 /// A rich response as the text it reads as.
 pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
-    let parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
+    let mut parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
+    if parts.is_empty() {
+        // Newer replies carry no readable submessages at all: the whole
+        // answer rides in `unified_response.data`, a JSON document (often
+        // base64-wrapped) of sections whose primitives hold the text.
+        parts = reply
+            .unified_response
+            .as_option()
+            .and_then(|unified| unified.data.as_deref())
+            .map(unified_parts)
+            .unwrap_or_default();
+    }
     if parts.is_empty() {
         return Content::Unsupported {
             what: UNREADABLE.to_owned(),
@@ -33,6 +44,64 @@ pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
     Content::Text {
         text: parts.join("\n\n"),
         preview: None,
+    }
+}
+
+/// The readable text inside a unified response payload: the markdown and
+/// code primitives of its sections, in order. Anything else (HTML cards,
+/// media, actions) contributes nothing rather than leaking markup.
+fn unified_parts(data: &[u8]) -> Vec<String> {
+    use base64::Engine;
+    let json = serde_json::from_slice::<serde_json::Value>(data).ok().or_else(|| {
+        let text = std::str::from_utf8(data).ok()?.trim();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()?;
+        serde_json::from_slice(&decoded).ok()
+    });
+    let Some(json) = json else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    collect_unified(&json, &mut parts);
+    parts
+}
+
+fn collect_unified(value: &serde_json::Value, parts: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let kind = map
+                .get("__typename")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let text = map.get("text").and_then(serde_json::Value::as_str);
+            if kind.contains("Markdown") || kind.contains("TextUX") {
+                if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                    parts.push(text.trim_end().to_owned());
+                    return;
+                }
+            }
+            if kind.contains("Code") {
+                let code = map
+                    .get("code_content")
+                    .or_else(|| map.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|code| !code.trim().is_empty());
+                if let Some(code) = code {
+                    parts.push(format!("```\n{}\n```", code.trim_matches('\n')));
+                    return;
+                }
+            }
+            for child in map.values() {
+                collect_unified(child, parts);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_unified(item, parts);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -178,6 +247,45 @@ mod tests {
                 "Here you go:\n\n```\nfn main() {}\n```\n\nPlanets\nName | Moons\nMars | 2"
             ))
         );
+    }
+
+    #[test]
+    fn a_unified_only_reply_reads_its_markdown_sections() {
+        use base64::Engine;
+        let json = serde_json::json!({
+            "response_id": "fixture",
+            "sections": [
+                {"view_model": {"__typename": "GenAISingleLayoutViewModel",
+                    "primitive": {"__typename": "GenAIMarkdownTextUXPrimitive",
+                        "text": "Halo! Ada yang bisa kubantu?", "inline_entities": []}}},
+                {"view_model": {"__typename": "GenAISingleLayoutViewModel",
+                    "primitive": {"__typename": "GenAIaeacdsnwHtmlPrimitive",
+                        "payload": "<html>secret markup</html>", "trusted_sources": []}}},
+            ]
+        })
+        .to_string();
+        for data in [
+            json.clone().into_bytes(),
+            base64::engine::general_purpose::STANDARD
+                .encode(&json)
+                .into_bytes(),
+        ] {
+            let mut proto = wa::Message::default();
+            proto.rich_response_message = MessageField::some({
+                let mut proto = AIRichResponseMessage::default();
+                proto.unified_response = MessageField::some({
+                    let mut proto =
+                        whatsapp_rust::waproto::whatsapp::AIRichResponseUnifiedResponse::default();
+                    proto.data = Some(data);
+                    proto
+                });
+                proto
+            });
+            assert_eq!(
+                classify(&proto),
+                Some(Content::text("Halo! Ada yang bisa kubantu?"))
+            );
+        }
     }
 
     #[test]

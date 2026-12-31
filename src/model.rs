@@ -2668,8 +2668,10 @@ pub enum SidebarDisplayMode {
 /// Which list the sticker tab shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StickerShelf {
-    /// Stickers we sent, and the phone's recent list.
+    /// Everything the picker knows: recent, favorites, received, and packs.
     #[default]
+    All,
+    /// Stickers we sent, and the phone's recent list.
     Recent,
     Favorites,
     /// Stickers others sent us, newest first.
@@ -3948,6 +3950,11 @@ pub enum Action {
     PickStatusImage,
     /// Posts the composer's picture with its caption.
     PostStatusImage {
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    /// Posts the composer's video with its caption.
+    PostStatusVideo {
         path: PathBuf,
         caption: Option<String>,
     },

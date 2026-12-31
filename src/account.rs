@@ -197,6 +197,8 @@ pub struct Account {
     pub status_text: String,
     pub status_background: u32,
     pub status_image: Option<PathBuf>,
+    /// A picked video for the status composer, instead of a picture.
+    pub status_video: Option<PathBuf>,
     pub status_caption: String,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
@@ -224,6 +226,7 @@ pub struct StatusDraft {
     pub text: String,
     pub background: u32,
     pub image: Option<PathBuf>,
+    pub video: Option<PathBuf>,
     pub caption: String,
 }
 
@@ -234,6 +237,7 @@ impl Account {
             text: self.status_text.clone(),
             background: self.status_background,
             image: self.status_image.clone(),
+            video: self.status_video.clone(),
             caption: self.status_caption.clone(),
         }
     }
@@ -242,6 +246,7 @@ impl Account {
     pub fn clear_status_draft(&mut self) {
         self.status_text.clear();
         self.status_image = None;
+        self.status_video = None;
         self.status_caption.clear();
     }
 
@@ -372,6 +377,7 @@ impl Account {
             status_text: String::new(),
             status_background: crate::ui::updates::BACKGROUNDS[0],
             status_image: None,
+            status_video: None,
             status_caption: String::new(),
             status_posting: None,
             status_attempt: 0,

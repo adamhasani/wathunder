@@ -173,6 +173,16 @@ CREATE TABLE IF NOT EXISTS motion_clips (
 CREATE TRIGGER IF NOT EXISTS delete_motion_clips AFTER DELETE ON messages BEGIN
     DELETE FROM motion_clips WHERE chat = OLD.chat AND parent = OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS hd_copies (
+    chat TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    raw BLOB NOT NULL,
+    PRIMARY KEY (chat, parent, sender)
+);
+CREATE TRIGGER IF NOT EXISTS delete_hd_copies AFTER DELETE ON messages BEGIN
+    DELETE FROM hd_copies WHERE chat = OLD.chat AND parent = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp)
     WHERE json_extract(content, '$.kind') = 'sticker';
 CREATE INDEX IF NOT EXISTS messages_calls ON messages (timestamp)
@@ -1670,6 +1680,38 @@ impl Archive {
             .optional()
     }
 
+    /// Keeps the download keys of a photo's or video's HD copy, filed for
+    /// its standard-quality parent so a download can take the full file.
+    pub fn put_hd_copy(
+        &self,
+        chat: &str,
+        parent: &str,
+        sender: &str,
+        raw: &[u8],
+    ) -> Result<()> {
+        if self.message_gone(chat, parent)? {
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT OR REPLACE INTO hd_copies (chat, parent, sender, raw) VALUES (?1, ?2, ?3, ?4)",
+            params![chat, parent, sender, raw],
+        )?;
+        Ok(())
+    }
+
+    /// The raw HD copy filed for a message, from the message's sender.
+    pub fn hd_copy(&self, chat: &str, parent: &str) -> Result<Option<Vec<u8>>> {
+        self.connection
+            .query_row(
+                "SELECT c.raw FROM hd_copies c
+                 JOIN messages m ON m.chat = c.chat AND m.id = c.parent AND m.sender = c.sender
+                 WHERE c.chat = ?1 AND c.parent = ?2",
+                params![chat, parent],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Returns whether the photo's updated path was actually written.
     pub fn put_motion_path(&self, chat: &str, id: &str, path: Option<&Path>) -> Result<bool> {
         let Some(mut message) = self.message(chat, id)? else {
@@ -2539,14 +2581,17 @@ impl Archive {
             .collect())
     }
 
-    /// Returns undownloaded stickers we sent, newest first, for Recent.
+    /// Returns undownloaded stickers, ours and received alike, newest first,
+    /// for the picker shelves. A received sticker in a locked chat stays out,
+    /// as it does from the Received shelf itself.
     pub fn stickers_without_file(&self, limit: usize) -> Result<Vec<(String, String)>> {
         let mut statement = self.connection.prepare(
             "SELECT chat, id FROM messages
              WHERE json_extract(content, '$.kind') = 'sticker'
                AND json_extract(content, '$.media.path') IS NULL
                AND raw IS NOT NULL
-               AND from_me = 1
+               AND (from_me OR NOT EXISTS (
+                   SELECT 1 FROM chats WHERE chats.id = messages.chat AND chats.locked))
              ORDER BY timestamp DESC
              LIMIT ?1",
         )?;
@@ -2580,7 +2625,7 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT hash, raw, last_used, path FROM stickers
              ORDER BY last_used DESC, weight DESC
-             LIMIT 120",
+             LIMIT 500",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(PhoneSticker {
@@ -8376,9 +8421,10 @@ mod sticker_tests {
             .map(|sticker| sticker.path.display().to_string())
             .collect();
         assert_eq!(recent, vec![sent], "a received sticker is not recent");
-        assert!(
-            archive.stickers_without_file(10).expect("lists").is_empty(),
-            "a received sticker is not fetched for Recent"
+        assert_eq!(
+            archive.stickers_without_file(10).expect("lists"),
+            vec![("a@s.whatsapp.net".to_owned(), "s3".to_owned())],
+            "a received sticker without its file is fetched for the picker"
         );
     }
 

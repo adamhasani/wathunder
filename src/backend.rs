@@ -406,6 +406,8 @@ pub enum Command {
         /// Asked for by the reader: no size limit, a deadline that grows
         /// with the file.
         manual: bool,
+        /// Take the HD/original copy when one was sent.
+        hd: bool,
         card: Option<usize>,
         chat: ChatId,
         message: String,
@@ -670,6 +672,13 @@ pub enum Command {
     /// Posts a picture status, `path` pointing at the picture; `caption` rides
     /// along with it.
     SendStatusImage {
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    /// Posts a video status, `path` pointing at the clip; `caption` rides
+    /// along with it.
+    SendStatusVideo {
         attempt: u64,
         path: PathBuf,
         caption: Option<String>,

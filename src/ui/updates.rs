@@ -14,6 +14,13 @@ use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
+/// Whether a picked status file is a video. Only MP4 plays inline as a
+/// status on phones, so it is the one video kind the picker offers.
+pub fn is_status_video(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+}
+
 /// The backgrounds a text status can be posted on, as 0xAARRGGBB.
 pub const BACKGROUNDS: [u32; 6] = [
     0xFF1E6E4F, 0xFF1F3A5F, 0xFF5B2A6E, 0xFF7A2E1D, 0xFF2E4A2E, 0xFF3A3A3A,
@@ -1008,10 +1015,27 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
         ui.add_space(GAP);
         let radius = egui::CornerRadius::same(CARD_RADIUS);
-        if let Some(path) = app.status_image.clone() {
+        if let Some(path) = app.status_image.clone().or_else(|| app.status_video.clone()) {
+            let video = app.status_video.is_some();
             ui.painter().rect_filled(card, radius, palette.surface);
             let area = card.shrink(PAD);
-            ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            if video {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.put(
+                    area,
+                    egui::Label::new(
+                        RichText::new(format!("\u{25b6} {name}"))
+                            .color(palette.text)
+                            .size(16.0),
+                    )
+                    .wrap(),
+                );
+            } else {
+                ui.put(area, widgets::file_image(ui, &path).max_size(area.size()));
+            }
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), CONTROLS),
                 super::mirror::from_start(ui, Align::Center),
@@ -1028,6 +1052,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                     .clicked()
                     {
                         app.status_image = None;
+                        app.status_video = None;
                     }
                     ui.with_layout(super::mirror::from_end(ui, Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = GAP;
@@ -1044,10 +1069,17 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         if post.inner.clicked() {
                             let caption = (!app.status_caption.trim().is_empty())
                                 .then(|| app.status_caption.trim().to_owned());
-                            actions.push(Action::PostStatusImage {
-                                path: path.clone(),
-                                caption,
-                            });
+                            if video {
+                                actions.push(Action::PostStatusVideo {
+                                    path: path.clone(),
+                                    caption,
+                                });
+                            } else {
+                                actions.push(Action::PostStatusImage {
+                                    path: path.clone(),
+                                    caption,
+                                });
+                            }
                         }
                         let hint = gettext(locale, "Caption");
                         ui.add(
@@ -1114,7 +1146,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         18.0,
                         palette.secondary,
                         palette.text,
-                        gettext(locale, "Add a picture").as_ref(),
+                        gettext(locale, "Add a picture or video").as_ref(),
                     )
                     .clicked()
                     {
@@ -1193,6 +1225,16 @@ mod tests {
             viewed,
             download_failed: false,
         }
+    }
+
+    #[test]
+    fn only_mp4_counts_as_a_status_video() {
+        use std::path::Path;
+        assert!(is_status_video(Path::new("clip.mp4")));
+        assert!(is_status_video(Path::new("CLIP.MP4")));
+        assert!(!is_status_video(Path::new("photo.jpg")));
+        assert!(!is_status_video(Path::new("clip.mov")));
+        assert!(!is_status_video(Path::new("no-extension")));
     }
 
     #[test]

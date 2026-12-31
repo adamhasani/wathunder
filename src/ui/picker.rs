@@ -1357,6 +1357,7 @@ struct StickerChoices {
 /// page for adding stickers.
 fn shelf_entries(packs: &[StickerPack]) -> Vec<StickerShelf> {
     let mut shelves = vec![
+        StickerShelf::All,
         StickerShelf::Recent,
         StickerShelf::Favorites,
         StickerShelf::Received,
@@ -1412,6 +1413,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                 .rect_filled(rect.shrink(1.0), 6.0, palette.surface_hover);
                         }
                         let icon = match &shelf {
+                            StickerShelf::All => Some(Icon::Grid),
                             StickerShelf::Recent => Some(Icon::Clock),
                             StickerShelf::Favorites => Some(Icon::Star),
                             StickerShelf::Received => Some(Icon::MessageCircle),
@@ -1437,6 +1439,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                         }
                     }
                     let tip = match (&shelf, pack) {
+                        (StickerShelf::All, _) => gettext(locale, "All stickers"),
                         (StickerShelf::Recent, _) => gettext(locale, "Recent"),
                         (StickerShelf::Favorites, _) => gettext(locale, "Favorites"),
                         (StickerShelf::Received, _) => gettext(locale, "Received"),
@@ -1605,6 +1608,39 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                                 &grid,
                                 &mut choices,
                             );
+                        });
+                }
+            }
+            StickerShelf::All => {
+                let mut seen = std::collections::HashSet::new();
+                let mut all: Vec<PathBuf> = Vec::new();
+                for path in app
+                    .stickers
+                    .iter()
+                    .chain(&app.stickers_saved)
+                    .chain(&app.stickers_received)
+                    .chain(app.sticker_packs.iter().flat_map(|pack| &pack.stickers))
+                {
+                    if seen.insert(path.clone()) {
+                        all.push(path.clone());
+                    }
+                }
+                if all.is_empty() {
+                    let text = if app.stickers_pending {
+                        gettext(locale, "Loading your stickers\u{2026}")
+                    } else {
+                        gettext(
+                            locale,
+                            "Stickers from your phone and your chats appear here.",
+                        )
+                    };
+                    shelf_hint(ui, palette, &text);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("sticker-shelf", &shelf))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            sticker_grid(ui, palette, &all, Shelf::Pack, &grid, &mut choices);
                         });
                 }
             }
@@ -2221,11 +2257,12 @@ mod pack_tests {
     }
 
     #[test]
-    fn the_strip_holds_recent_favorites_received_every_pack_then_add() {
+    fn the_strip_holds_all_recent_favorites_received_every_pack_then_add() {
         let packs = vec![pack("Bom dia", true), pack("Frogs", false)];
         assert_eq!(
             shelf_entries(&packs),
             vec![
+                StickerShelf::All,
                 StickerShelf::Recent,
                 StickerShelf::Favorites,
                 StickerShelf::Received,

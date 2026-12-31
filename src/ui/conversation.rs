@@ -5079,7 +5079,11 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             &mut child,
             Icon::ArrowDown,
             40.0,
-            palette.overlay,
+            if palette.iphone() {
+                palette.glass()
+            } else {
+                palette.overlay
+            },
             palette.surface_hover,
             palette.text,
             crate::i18n::gettext(app.locale, "Newest message").as_ref(),
@@ -7787,7 +7791,11 @@ pub(super) fn display_delivery(
 /// with nothing else in its message: it takes the bubble's round shape
 /// itself. A quote or the forwarded label keeps the bubble around it.
 fn bare_picture(palette: &Palette, message: &Message) -> bool {
-    palette.bubbles == theme::BubbleStyle::Messages
+    // Messages and WA iPhone both draw media frameless.
+    matches!(
+        palette.bubbles,
+        theme::BubbleStyle::Messages | theme::BubbleStyle::IPhone
+    )
         && time_over_picture(message)
         && message.quoted.is_none()
         && !message.forwarded
@@ -7796,7 +7804,11 @@ fn bare_picture(palette: &Palette, message: &Message) -> bool {
 /// How round a picture's corners are: a bubble's, when it has none.
 fn picture_radius(palette: &Palette, message: &Message) -> f32 {
     if bare_picture(palette, message) {
-        f32::from(widgets::MESSAGES_BUBBLE_RADIUS)
+        if palette.iphone() {
+            f32::from(widgets::IPHONE_BUBBLE_RADIUS)
+        } else {
+            f32::from(widgets::MESSAGES_BUBBLE_RADIUS)
+        }
     } else {
         6.0
     }

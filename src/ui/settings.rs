@@ -449,6 +449,25 @@ fn sections(app: &App) -> Vec<Section> {
     );
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
     appearance.row(
+        translated(locale, "Glass transparency"),
+        translated(
+            locale,
+            "How tinted the WA iPhone glass controls are, from ultra clear to fully tinted.",
+        ),
+        move |ui, app| {
+            let mut tint = app.settings.glass_tint;
+            let response = ui.add(
+                egui::Slider::new(&mut tint, 0.0..=1.0)
+                    .show_value(false)
+                    .text(crate::i18n::gettext(app.locale, "Glass transparency")),
+            );
+            if response.changed() {
+                app.settings.glass_tint = tint;
+                app.actions.push(Action::SettingsChanged);
+            }
+        },
+    );
+    appearance.row(
         translated(locale, "Font"),
         translated(
             locale,
@@ -538,6 +557,14 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Enter sends"),
         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
         |settings| &mut settings.enter_sends,
+    );
+    chats.toggle(
+        translated(locale, "Download HD originals"),
+        translated(
+            locale,
+            "When a photo or video was sent in HD, downloads and saves take the full-quality original instead of the standard copy. Previews stay light either way.",
+        ),
+        |settings| &mut settings.hd_downloads,
     );
     chats.account_toggle(
         translated(locale, "Download files automatically"),

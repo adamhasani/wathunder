@@ -118,7 +118,7 @@ const THUMBNAIL_SIDE: u32 = 96;
 /// WhatsApp's profile pictures are 640 pixels square.
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
-const STICKER_FETCH_LIMIT: usize = 40;
+const STICKER_FETCH_LIMIT: usize = 300;
 /// Picker stickers that arrive between two refreshes of its shelves while
 /// more are still on their way. The backlog is paced, two at a time and
 /// slower after a rate limit, so waiting for all of it left the shelves
@@ -364,7 +364,21 @@ fn archive_failure(locale: crate::i18n::Locale, error: &anyhow::Error) -> String
 /// on their way to the window: by the worker for a failure it files itself,
 /// and by a send's task before it wraps the reason in its own sentence. What
 /// WhatsApp or the system wrote stays as it came.
+/// Whether a send failed for want of the bot (Meta AI) encryption key, in
+/// either of the library's wordings: no root state synced at all, or a state
+/// whose active root is gone.
+fn wasa_secret_missing(failure: &str) -> bool {
+    failure.contains("WASA root secret")
+}
+
 fn failure_text(locale: crate::i18n::Locale, failure: &str) -> String {
+    if wasa_secret_missing(failure) {
+        return crate::i18n::gettext(
+            locale,
+            "Meta AI's encryption key has not reached this device yet. Open Meta AI on your phone once, then try again.",
+        )
+        .into_owned();
+    }
     match failure {
         "Download timed out" => crate::i18n::gettext(locale, "Download timed out"),
         "This attachment is no longer in the archive" => {
@@ -2501,12 +2515,14 @@ struct ParsedChat {
     pins: Vec<HistoryPin>,
 }
 
-/// A motion photo's clip from history, filed for its photo.
+/// A motion photo's clip from history, filed for its photo; `hd` marks an
+/// HD/original copy filed for its standard parent instead.
 struct HistoryClip {
     parent: String,
     sender: Option<String>,
     from_me: bool,
     raw: Vec<u8>,
+    hd: bool,
 }
 
 /// Counts only. Never put message keys, bodies, names, or raw protobufs here:
@@ -3681,7 +3697,7 @@ impl Worker {
     }
 
     fn backfill(&mut self) {
-        const VERSION: &str = "4";
+        const VERSION: &str = "5";
         if self.archive.meta("derived").ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
@@ -4019,10 +4035,49 @@ impl Worker {
         }
     }
 
-    /// Removes the HD copies of photos and videos, filed as unsupported
-    /// messages before they were recognised. Their standard copies stay.
+    /// Files the HD copies of photos and videos, archived as unsupported
+    /// messages before they were recognised, for their standard parents,
+    /// then removes the rows. Their standard copies stay.
     fn backfill_hd_copies(&mut self) {
-        self.remove_archived_unsupported("hd_copies", hd_copy, "HD copies");
+        const KEY: &str = "hd_copies_filed";
+        if self.archive.meta(KEY).ok().flatten().as_deref() == Some("1") {
+            return;
+        }
+        let rows = match self.archive.unsupported_with_raw() {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::warn!("could not read archived unsupported messages: {error}");
+                return;
+            }
+        };
+        let mut failed = false;
+        for (chat, id, raw) in rows {
+            let Ok(message) = wa::Message::decode_from_slice(&raw) else {
+                continue;
+            };
+            let base = message.base_message();
+            if !hd_copy(base) {
+                continue;
+            }
+            if let Some((parent, copy)) = hd_child(base) {
+                let filed = self.archive.message(&chat, &id).and_then(|row| match row {
+                    Some(row) => self.archive.put_hd_copy(&chat, &parent, &row.sender, &copy),
+                    None => Ok(()),
+                });
+                if let Err(error) = filed {
+                    log::warn!("could not file an archived HD copy: {error}");
+                    failed = true;
+                    continue;
+                }
+            }
+            if let Err(error) = self.archive.delete_message(&chat, &id) {
+                log::warn!("could not remove an archived HD copy: {error}");
+                failed = true;
+            }
+        }
+        if !failed {
+            let _ = self.archive.set_meta(KEY, "1");
+        }
     }
 
     /// Removes the notices that someone mentioned a group in their status,
@@ -6709,6 +6764,12 @@ impl Worker {
             self.file_motion_clip(&chat, &parent, &sender, &clip);
             return;
         }
+        if let Some((parent, copy)) = hd_child(base) {
+            if let Err(error) = self.archive.put_hd_copy(&chat, &parent, &sender, &copy) {
+                log::warn!("could not keep an HD copy: {error}");
+            }
+            return;
+        }
         let Some(mut content) = classify(message) else {
             return;
         };
@@ -8284,7 +8345,15 @@ impl Worker {
                         .map(|sender| self.canonical_str(sender))
                         .unwrap_or_else(|| id.clone())
                 };
-                self.file_motion_clip(&id, &clip.parent, &sender, &clip.raw);
+                if clip.hd {
+                    if let Err(error) =
+                        self.archive.put_hd_copy(&id, &clip.parent, &sender, &clip.raw)
+                    {
+                        log::warn!("could not keep an HD copy: {error}");
+                    }
+                } else {
+                    self.file_motion_clip(&id, &clip.parent, &sender, &clip.raw);
+                }
             }
             if (metadata || existing.is_none())
                 && let Some(snapshot_unread) = chat.unread
@@ -8907,6 +8976,11 @@ impl Worker {
                 path,
                 caption,
             } => self.send_status_image(attempt, path, caption),
+            Command::SendStatusVideo {
+                attempt,
+                path,
+                caption,
+            } => self.send_status_video(attempt, path, caption),
             Command::PickStatusImage { token } => self.pick_status_image(token),
             Command::MarkStatusViewed {
                 id,
@@ -9199,10 +9273,11 @@ impl Worker {
             }
             Command::Download {
                 manual,
+                hd,
                 card,
                 chat,
                 message,
-            } => self.download_media(chat, message, card, manual),
+            } => self.download_media(chat, message, card, manual, hd),
             Command::FetchAvatar { id, full, force } => self.fetch_avatar(id, full, force),
             Command::LoadChatMedia { chat, around } => self.emit_chat_media(chat, around),
             Command::EditText {
@@ -12535,12 +12610,12 @@ impl Worker {
     }
 
     fn download(&mut self, chat: ChatId, id: String) {
-        self.download_media(chat, id, None, false);
+        self.download_media(chat, id, None, false, true);
     }
 
     /// Downloads an attachment. A `manual` one, asked for by the reader, has
     /// no size limit; every download's deadline grows with its size.
-    fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool) {
+    fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool, hd: bool) {
         if !self.downloads.insert((chat.clone(), id.clone(), card)) {
             // A click while only the picker is fetching it: the picker's
             // download skips the re-upload, so remember to ask if it fails.
@@ -12572,7 +12647,17 @@ impl Worker {
             );
             return;
         };
-        let original = message.base_message();
+        // The preview may stay light, but a download takes the full file:
+        // when the sender sent an HD/original copy beside the standard one,
+        // that copy is what lands on disk.
+        let hd_message = (hd && card.is_none())
+            .then(|| self.archive.hd_copy(&chat, &id).ok().flatten())
+            .flatten()
+            .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
+            .filter(|copy| {
+                copy.image_message.is_set() || copy.video_message.is_set()
+            });
+        let original = hd_message.as_ref().unwrap_or_else(|| message.base_message());
         let Some(base) = interactive::download_base(original, card) else {
             self.downloaded(
                 chat,
@@ -15345,10 +15430,57 @@ async fn send_outgoing(
         if let Some(expiration) = ephemeral_expiration {
             options = options.with_ephemeral_expiration(expiration);
         }
-        client
-            .send(whatsapp_rust::SendRequest::new(&jid, message).with_options(options))
-            .await
-            .map_err(|error| error.to_string())?;
+        let send = |message: wa::Message| {
+            let client = client.clone();
+            let jid = jid.clone();
+            let options = options.clone();
+            async move {
+                client
+                    .send(whatsapp_rust::SendRequest::new(&jid, message).with_options(options))
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        };
+        // A bot chat (Meta AI) encrypts with a WASA root secret the phone
+        // distributes through `regular_high`. The library replays that
+        // collection itself only when no root state was ever synced; a state
+        // row whose active root is gone fails plainly and forever. Replay the
+        // snapshot here and retry once, so the secret the phone holds reaches
+        // this device and the message goes out.
+        let retry = jid.is_bot().then(|| message.clone());
+        match send(message).await {
+            Err(error) if wasa_secret_missing(&error) => {
+                let Some(message) = retry else {
+                    return Err(error);
+                };
+                log::info!("bot key missing on send; replaying regular_high and retrying once");
+                let replayed = client
+                    .resync_app_state(
+                        [whatsapp_rust::WAPatchName::RegularHigh],
+                        whatsapp_rust::AppStateResyncMode::Snapshot,
+                    )
+                    .await;
+                match replayed {
+                    Ok(report)
+                        if report
+                            .synced
+                            .contains(&whatsapp_rust::WAPatchName::RegularHigh) =>
+                    {
+                        send(message).await?;
+                    }
+                    Ok(_) => {
+                        log::warn!("regular_high replay did not complete; bot key still missing");
+                        return Err(error);
+                    }
+                    Err(replay_error) => {
+                        log::warn!("regular_high replay failed: {replay_error}");
+                        return Err(error);
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         Ok(())
     }
     .await;
@@ -16718,6 +16850,8 @@ fn hd_copy(base: &wa::Message) -> bool {
                 AssociationType::HD_IMAGE_DUAL_UPLOAD
                     | AssociationType::HD_VIDEO_DUAL_UPLOAD
                     | AssociationType::HEVC_VIDEO_DUAL_UPLOAD
+                    | AssociationType::ORIGINAL_IMAGE_DUAL_UPLOAD
+                    | AssociationType::ORIGINAL_VIDEO_DUAL_UPLOAD
             )
         )
     };
@@ -16740,6 +16874,8 @@ fn hd_copy(base: &wa::Message) -> bool {
                 PairedMediaType::HD_IMAGE_CHILD
                     | PairedMediaType::HD_VIDEO_CHILD
                     | PairedMediaType::HEVC_VIDEO_CHILD
+                    | PairedMediaType::ORIGINAL_IMAGE_CHILD
+                    | PairedMediaType::ORIGINAL_VIDEO_CHILD
             )
         )
 }
@@ -16774,6 +16910,43 @@ fn motion_clip(base: &wa::Message) -> Option<(String, Vec<u8>)> {
         proto
     };
     Some((parent, clip.encode_to_vec()))
+}
+
+/// The id of the standard copy an HD/original copy belongs to, and the copy
+/// as a bare image or video message: what a later download needs. WhatsApp
+/// sends HD photos as two uploads — a standard copy that is the message and
+/// this full-quality child beside it — so keeping the child is what lets a
+/// download take the original file instead of the compressed one.
+fn hd_child(base: &wa::Message) -> Option<(String, Vec<u8>)> {
+    if !hd_copy(base) {
+        return None;
+    }
+    let child = base
+        .associated_child_message
+        .as_option()?
+        .message
+        .as_option()?;
+    let parent = [base, child].into_iter().find_map(|message| {
+        message
+            .message_context_info
+            .as_option()?
+            .message_association
+            .as_option()?
+            .parent_message_key
+            .as_option()?
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+    })?;
+    let mut proto = wa::Message::default();
+    if let Some(image) = child.image_message.as_option() {
+        proto.image_message = MessageField::some(image.clone());
+    } else if let Some(video) = child.video_message.as_option() {
+        proto.video_message = MessageField::some(video.clone());
+    } else {
+        return None;
+    }
+    Some((parent, proto.encode_to_vec()))
 }
 
 /// Builds synthetic album attachments with explicit protocol parent ids.
@@ -18219,6 +18392,17 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
                 sender,
                 from_me,
                 raw,
+                hd: false,
+            });
+            continue;
+        }
+        if let Some((parent, raw)) = hd_child(base) {
+            clips.push(HistoryClip {
+                parent,
+                sender,
+                from_me,
+                raw,
+                hd: true,
             });
             continue;
         }
@@ -21389,6 +21573,28 @@ mod tests {
             context
         });
         assert_eq!(classify(&paired), None);
+        // With its parent named, the copy is kept for downloads: the parent
+        // id and the bare full-quality image come back out.
+        let mut named = copy(Some(AssociationType::HD_IMAGE_DUAL_UPLOAD), false);
+        named
+            .message_context_info
+            .as_option_mut()
+            .and_then(|context| context.message_association.as_option_mut())
+            .unwrap()
+            .parent_message_key = MessageField::some({
+            let mut key = wa::MessageKey::default();
+            key.id = Some("PARENT1".into());
+            key
+        });
+        let (parent, raw) = hd_child(&named).expect("hd child kept");
+        assert_eq!(parent, "PARENT1");
+        let kept = wa::Message::decode_from_slice(&raw).unwrap();
+        assert_eq!(
+            kept.image_message
+                .as_option()
+                .and_then(|image| image.mimetype.as_deref()),
+            Some("image/jpeg")
+        );
         assert!(matches!(
             classify(&copy(None, false)),
             Some(Content::Unsupported { .. })
@@ -27682,7 +27888,7 @@ mod receipt_tests {
         assert!(image.edited);
         assert_eq!(
             worker.archive.meta("derived").unwrap().as_deref(),
-            Some("4")
+            Some("5")
         );
     }
 

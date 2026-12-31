@@ -157,7 +157,7 @@ fn now_millis() -> i64 {
 const REFERENCE_SEARCH: usize = 2000;
 
 /// How many stickers others sent the Received shelf holds.
-const RECEIVED_SHELF: usize = 200;
+const RECEIVED_SHELF: usize = 1000;
 
 /// Archive marker: favorites the phone synced before ZapFast followed them
 /// have been replayed.
@@ -367,7 +367,7 @@ impl Worker {
                 }
             }
         }
-        match self.archive.recent_stickers(80, true) {
+        match self.archive.recent_stickers(500, true) {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
@@ -2810,6 +2810,7 @@ mod tests {
         worker
             .handle_command(Command::Download {
                 manual: true,
+                hd: true,
                 card: None,
                 chat: chat.clone(),
                 message: "s1".into(),
@@ -2847,6 +2848,7 @@ mod tests {
         worker
             .handle_command(Command::Download {
                 manual: true,
+                hd: true,
                 card: None,
                 chat: chat.clone(),
                 message: "s1".into(),

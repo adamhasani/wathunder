@@ -1982,6 +1982,7 @@ impl App {
                 ThemeChoice::Light => Palette::light(),
                 ThemeChoice::Messages => Palette::messages(),
                 ThemeChoice::MonoSilver => Palette::mono_silver(),
+                ThemeChoice::IPhone => Palette::iphone_dark(),
                 _ => Palette::dark(),
             });
         let locale = crate::i18n::resolve(settings.interface_language);
@@ -5170,7 +5171,13 @@ impl App {
                     && let Some(path) = path
                 {
                     self.picked_from_disk(&path);
-                    self.status_image = Some(path);
+                    if crate::ui::updates::is_status_video(&path) {
+                        self.status_video = Some(path);
+                        self.status_image = None;
+                    } else {
+                        self.status_image = Some(path);
+                        self.status_video = None;
+                    }
                     self.status_caption.clear();
                 }
             }
@@ -6932,6 +6939,7 @@ impl App {
                 self.status_composing = false;
                 self.status_text.clear();
                 self.status_image = None;
+                self.status_video = None;
                 self.status_caption.clear();
                 self.status_posting = None;
                 self.status_pick_token += 1;
@@ -9415,7 +9423,9 @@ impl App {
                 ThemeChoice::Dark | ThemeChoice::MonoSilver => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
                 // Messages follows the system's appearance, as Messages does.
-                ThemeChoice::System | ThemeChoice::Messages => egui::ThemePreference::System,
+                ThemeChoice::System | ThemeChoice::Messages | ThemeChoice::IPhone => {
+                    egui::ThemePreference::System
+                }
             },
             |palette| {
                 if palette.dark {
@@ -9467,6 +9477,12 @@ impl App {
                 } else {
                     Palette::messages_light()
                 }
+            } else if self.settings.theme == ThemeChoice::IPhone {
+                if dark {
+                    Palette::iphone_dark()
+                } else {
+                    Palette::iphone_light()
+                }
             } else {
                 let palette = if dark {
                     Palette::dark()
@@ -9507,6 +9523,8 @@ impl App {
                 palette
             }
         });
+        let mut palette = palette;
+        palette.glass_tint = self.settings.glass_tint.clamp(0.0, 1.0);
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -9857,6 +9875,16 @@ impl App {
                     caption,
                 });
             }
+            Action::PostStatusVideo { path, caption } => {
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend.send(Command::SendStatusVideo {
+                    attempt,
+                    path,
+                    caption,
+                });
+            }
             Action::RetryStatusMedia { id } => {
                 self.status_videos_asked.insert(id.clone());
                 self.backend.send(Command::FetchStatusMedia { id });
@@ -10187,6 +10215,7 @@ impl App {
                     .insert(message.clone(), MediaState::Downloading);
                 self.backend.send(Command::Download {
                     manual,
+                    hd: self.settings.hd_downloads,
                     card,
                     chat,
                     message,
@@ -21459,10 +21488,10 @@ mod tests {
         let ctx = egui::Context::default();
         app.apply(Action::CreateStickerPack("   ".into()), &ctx);
         app.apply(Action::CreateStickerPack("  Bom dia  ".into()), &ctx);
-        assert_eq!(app.sticker_shelf, StickerShelf::Recent, "no folder yet");
+        assert_eq!(app.sticker_shelf, StickerShelf::All, "no folder yet");
         events.send(stickers_event(Vec::new())).unwrap();
         app.handle_events();
-        assert_eq!(app.sticker_shelf, StickerShelf::Recent, "an update waits");
+        assert_eq!(app.sticker_shelf, StickerShelf::All, "an update waits");
         events
             .send(stickers_event(vec![
                 local_pack("Bom dia", "/packs/Bom dia 2"),

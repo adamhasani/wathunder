@@ -183,6 +183,23 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_bot_key_is_recognised_in_both_wordings() {
+        assert!(super::super::wasa_secret_missing(
+            "missing active WASA root secret for 1807055946647697@bot"
+        ));
+        assert!(super::super::wasa_secret_missing(
+            "missing active WASA root secret for 1807055946647697@bot: no root state has been synced"
+        ));
+        assert!(!super::super::wasa_secret_missing("connection closed"));
+        let told = super::super::failure_text(
+            crate::i18n::Locale::English,
+            "missing active WASA root secret for 1807055946647697@bot",
+        );
+        assert!(told.contains("Meta AI"), "{told}");
+        assert!(!told.contains("WASA"), "{told}");
+    }
+
+    #[test]
     fn stale_generation_completion_is_ignored() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.wasa_roots_recovered = false;

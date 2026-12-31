@@ -1213,10 +1213,25 @@ pub fn raised<R>(
 
 /// Shared popup-menu frame.
 pub fn menu_frame(palette: &Palette) -> egui::Frame {
+    // Liquid Glass menus float over the conversation; other themes keep
+    // their opaque overlay.
+    let (fill, stroke, radius) = if palette.iphone() {
+        (
+            palette.glass(),
+            palette.glass_edge(),
+            CornerRadius::same(theme::RADIUS + 8),
+        )
+    } else {
+        (
+            palette.overlay,
+            Stroke::new(1.0, palette.outline),
+            CornerRadius::same(theme::RADIUS),
+        )
+    };
     egui::Frame::new()
-        .fill(palette.overlay)
-        .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(radius)
         .inner_margin(egui::Margin::same(6))
         .shadow(palette.float_shadow())
 }
@@ -1845,6 +1860,8 @@ pub use fastframe_ui::paint::Side;
 
 /// Corner radius of a message bubble.
 pub const BUBBLE_RADIUS: u8 = 10;
+/// Corner radius of a WA iPhone bubble.
+pub const IPHONE_BUBBLE_RADIUS: u8 = 18;
 /// How far a bubble's tail reaches out from its side, and down from its top.
 pub const TAIL_WIDTH: f32 = 8.0;
 const TAIL_HEIGHT: f32 = 11.0;
@@ -1892,7 +1909,18 @@ pub fn bubble_shape(
         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
     }
-    let corners = bubble_corners(tail);
+    // WA iPhone bubbles are rounder than WhatsApp's desktop shape.
+    let corners = if palette.iphone() {
+        let mut corners = CornerRadius::same(IPHONE_BUBBLE_RADIUS);
+        match tail {
+            Some(Side::Left) => corners.nw = 4,
+            Some(Side::Right) => corners.ne = 4,
+            None => {}
+        }
+        corners
+    } else {
+        bubble_corners(tail)
+    };
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where

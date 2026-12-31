@@ -38,6 +38,9 @@ pub enum ThemeChoice {
     /// Charcoal black and silver, no colour: bright silver bubbles of your
     /// own with dark text.
     MonoSilver,
+    /// WhatsApp as on an iPhone with iOS 26 Liquid Glass, light or dark as
+    /// the system is: green bubbles, glass controls floating over content.
+    IPhone,
 }
 
 impl ThemeChoice {
@@ -50,6 +53,7 @@ impl ThemeChoice {
         Self::Dark,
         Self::Messages,
         Self::MonoSilver,
+        Self::IPhone,
     ];
 
     pub fn label(self) -> &'static str {
@@ -59,6 +63,7 @@ impl ThemeChoice {
             Self::System => "Follow system",
             Self::Messages => "Messages",
             Self::MonoSilver => "Mono Silver",
+            Self::IPhone => "WA iPhone",
         }
     }
 
@@ -71,6 +76,7 @@ impl ThemeChoice {
             Self::System => crate::i18n::gettext(locale, "Follow system"),
             Self::Messages => "Messages".into(),
             Self::MonoSilver => "Mono Silver".into(),
+            Self::IPhone => "WA iPhone".into(),
         }
     }
 }
@@ -453,6 +459,16 @@ pub struct Settings {
     /// is for Messages: older releases read the file as Dark.
     #[serde(skip_serializing)]
     pub(crate) mono_silver_theme: bool,
+    /// Whether a `"system"` theme is really WA iPhone, as `messages_theme`
+    /// is for Messages.
+    #[serde(skip_serializing)]
+    pub(crate) iphone_theme: bool,
+    /// How tinted the glass controls are, 0 (ultra clear) to 1 (fully
+    /// tinted), as iOS 27's transparency slider sets it.
+    pub glass_tint: f32,
+    /// Download the HD/original copy of a photo or video when the sender
+    /// sent one, instead of the standard-quality copy.
+    pub hd_downloads: bool,
     /// The interface's typeface.
     pub font: FontChoice,
     /// Windows and Linux: draw ZapFast's own title bar and window buttons
@@ -726,6 +742,9 @@ impl Default for Settings {
             theme: ThemeChoice::MonoSilver,
             messages_theme: false,
             mono_silver_theme: false,
+            iphone_theme: false,
+            glass_tint: 0.5,
+            hd_downloads: true,
             font: FontChoice::System,
             custom_titlebar: false,
             interface_language: None,
@@ -946,6 +965,12 @@ impl Settings {
             fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
             fields.insert("messages_theme".into(), true.into());
         }
+        if self.theme == ThemeChoice::IPhone
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert("theme".into(), serde_json::to_value(ThemeChoice::System)?);
+            fields.insert("iphone_theme".into(), true.into());
+        }
         if self.theme == ThemeChoice::MonoSilver
             && let Some(fields) = value.as_object_mut()
         {
@@ -972,6 +997,10 @@ impl Settings {
         if std::mem::take(&mut self.mono_silver_theme) && self.theme == ThemeChoice::Dark {
             self.theme = ThemeChoice::MonoSilver;
         }
+        if std::mem::take(&mut self.iphone_theme) && self.theme == ThemeChoice::System {
+            self.theme = ThemeChoice::IPhone;
+        }
+        self.glass_tint = self.glass_tint.clamp(0.0, 1.0);
         if self.version < 1 {
             // Old files store every field, so a default colour cannot be told
             // from a chosen one; the old defaults move to the new one.

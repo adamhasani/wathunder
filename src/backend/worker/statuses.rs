@@ -600,6 +600,100 @@ impl Worker {
         });
     }
 
+    pub(super) fn send_status_video(
+        &mut self,
+        attempt: u64,
+        path: PathBuf,
+        caption: Option<String>,
+    ) {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+            return;
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let send = async {
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                // Phones refuse a video whose index follows its media, and
+                // only MP4 plays inline as a status.
+                let bytes = tokio::task::spawn_blocking(move || {
+                    super::mp4_index::index_first(bytes)
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                let poster = {
+                    let bytes = bytes.clone();
+                    tokio::task::spawn_blocking(move || crate::animation::poster(&bytes))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                let thumbnail = poster
+                    .as_ref()
+                    .and_then(|poster| poster.picture.clone())
+                    .and_then(|picture| {
+                        super::thumbnail_jpeg(&image::DynamicImage::ImageRgb8(picture))
+                    })
+                    .unwrap_or_default();
+                let seconds = poster.as_ref().map_or(0, |poster| poster.seconds);
+                let size_in_pixels = poster.as_ref().map(|poster| (poster.width, poster.height));
+                let upload = client
+                    .upload(bytes, MediaType::Video, UploadOptions::default())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let sent = client
+                    .status()
+                    .send_video(
+                        upload,
+                        thumbnail,
+                        seconds,
+                        caption.as_deref(),
+                        &recipients,
+                        options,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((sent, seconds, size_in_pixels))
+            }
+            .await;
+            let command = match send {
+                Ok((sent, seconds, size_in_pixels)) => {
+                    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    Command::StatusPosted {
+                        session,
+                        attempt,
+                        id: sent.message_id.to_string(),
+                        content: Content::Video {
+                            caption,
+                            media: Media {
+                                mime: "video/mp4".to_owned(),
+                                size,
+                                width: size_in_pixels.map(|(width, _)| width),
+                                height: size_in_pixels.map(|(_, height)| height),
+                                album: None,
+                                path: Some(path),
+                                state: Default::default(),
+                            },
+                            seconds: Some(seconds),
+                            gif: false,
+                            note: false,
+                        },
+                        background: None,
+                    }
+                }
+                Err(error) => Command::StatusFailed {
+                    session,
+                    attempt,
+                    error,
+                },
+            };
+            let _ = commands.send(command);
+        });
+    }
+
     /// Files a status we posted, so it shows among our own updates.
     pub(super) fn status_posted(
         &mut self,
@@ -673,11 +767,11 @@ impl Worker {
             let path = rfd::FileDialog::new()
                 .set_title(crate::i18n::gettext(
                     locale,
-                    "Choose a picture for your status",
+                    "Choose a picture or video for your status",
                 ))
                 .add_filter(
-                    crate::i18n::gettext(locale, "Images"),
-                    &["jpg", "jpeg", "png", "webp", "gif"],
+                    crate::i18n::gettext(locale, "Images and videos"),
+                    &["jpg", "jpeg", "png", "webp", "gif", "mp4"],
                 )
                 .pick_file();
             let _ = events.send(Event::StatusImagePicked { token, path });

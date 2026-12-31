@@ -68,6 +68,10 @@ pub struct Palette {
     /// WhatsApp's: only the built-in Messages palettes choose another.
     #[serde(skip)]
     pub bubbles: BubbleStyle,
+    /// How tinted glass controls are, 0 (ultra clear) to 1 (fully tinted);
+    /// set from Settings, never from a palette file.
+    #[serde(skip)]
+    pub glass_tint: f32,
 }
 
 /// The shape of message bubbles.
@@ -83,6 +87,9 @@ pub enum BubbleStyle {
     /// WhatsApp's shape in the Mono Silver theme: your own bubbles are
     /// bright silver with dark text, shaded down the view.
     MonoSilver,
+    /// WhatsApp on iPhone: large-radius green bubbles with a tail, media
+    /// frameless, and Liquid Glass controls floating over the content.
+    IPhone,
 }
 
 impl Palette {
@@ -114,6 +121,7 @@ impl Palette {
             read: Color32::from_rgb(0x53, 0xbd, 0xeb),
             focus: None,
             bubbles: BubbleStyle::WhatsApp,
+            glass_tint: 0.5,
         }
     }
 
@@ -149,6 +157,7 @@ impl Palette {
             read: Color32::from_rgb(0x64, 0xd2, 0xff),
             focus: None,
             bubbles: BubbleStyle::Messages,
+            glass_tint: 0.5,
         }
     }
 
@@ -182,6 +191,7 @@ impl Palette {
             read: Color32::from_rgb(0x00, 0x66, 0xcc),
             focus: None,
             bubbles: BubbleStyle::Messages,
+            glass_tint: 0.5,
         }
     }
 
@@ -216,6 +226,7 @@ impl Palette {
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             focus: None,
             bubbles: BubbleStyle::WhatsApp,
+            glass_tint: 0.5,
         }
     }
 
@@ -248,6 +259,73 @@ impl Palette {
             read: Color32::from_rgb(0xe5, 0xe5, 0xe5),
             focus: None,
             bubbles: BubbleStyle::MonoSilver,
+            glass_tint: 0.5,
+        }
+    }
+
+    /// WhatsApp on an iPhone in light mode: white and iOS grouped grey,
+    /// the doodle-cream conversation, white incoming and light-green
+    /// outgoing bubbles, WhatsApp green as the one accent.
+    pub fn iphone_light() -> Self {
+        Self {
+            dark: false,
+            window: Color32::WHITE,
+            panel: Color32::from_rgb(0xf2, 0xf2, 0xf7),
+            surface: Color32::from_rgb(0xe9, 0xe9, 0xee),
+            surface_hover: Color32::from_rgb(0xdf, 0xdf, 0xe6),
+            surface_active: Color32::from_rgb(0xd1, 0xd1, 0xd6),
+            outline: Color32::from_rgb(0xe3, 0xe3, 0xe8),
+            text: Color32::from_rgb(0x1c, 0x1c, 0x1e),
+            secondary: Color32::from_rgb(0x55, 0x55, 0x5c),
+            dim: Color32::from_rgb(0x63, 0x63, 0x6a),
+            accent: Color32::from_rgb(0x00, 0x75, 0x5f),
+            accent_hover: Color32::from_rgb(0x00, 0x6e, 0x5a),
+            on_accent: Color32::WHITE,
+            danger: Color32::from_rgb(0xd7, 0x00, 0x15),
+            warning: Color32::from_rgb(0xa0, 0x5a, 0x00),
+            overlay: Color32::WHITE,
+            shadow: Color32::from_black_alpha(LIGHT_SHADOW_ALPHA),
+            chat: Color32::from_rgb(0xef, 0xea, 0xe2),
+            bubble_in: Color32::WHITE,
+            bubble_out: Color32::from_rgb(0xd9, 0xfd, 0xd3),
+            link: Color32::from_rgb(0x02, 0x7e, 0xb5),
+            read: Color32::from_rgb(0x02, 0x7e, 0xb5),
+            focus: None,
+            bubbles: BubbleStyle::IPhone,
+            glass_tint: 0.5,
+        }
+    }
+
+    /// WhatsApp on an iPhone in dark mode: black and iOS dark greys, the
+    /// dark conversation, dark-grey incoming and deep-green outgoing
+    /// bubbles, bright WhatsApp green as the one accent.
+    pub fn iphone_dark() -> Self {
+        Self {
+            dark: true,
+            window: Color32::BLACK,
+            panel: Color32::from_rgb(0x1c, 0x1c, 0x1e),
+            surface: Color32::from_rgb(0x2c, 0x2c, 0x2e),
+            surface_hover: Color32::from_rgb(0x3a, 0x3a, 0x3c),
+            surface_active: Color32::from_rgb(0x48, 0x48, 0x4a),
+            outline: Color32::from_rgb(0x33, 0x33, 0x36),
+            text: Color32::from_rgb(0xf2, 0xf2, 0xf7),
+            secondary: Color32::from_rgb(0xae, 0xae, 0xb2),
+            dim: Color32::from_rgb(0xa4, 0xa4, 0xa9),
+            accent: Color32::from_rgb(0x25, 0xd3, 0x66),
+            accent_hover: Color32::from_rgb(0x1f, 0xb8, 0x57),
+            on_accent: Color32::BLACK,
+            danger: Color32::from_rgb(0xff, 0x45, 0x3a),
+            warning: Color32::from_rgb(0xff, 0xd6, 0x0a),
+            overlay: Color32::from_rgb(0x2c, 0x2c, 0x2e),
+            shadow: Color32::from_black_alpha(160),
+            chat: Color32::from_rgb(0x0b, 0x14, 0x1a),
+            bubble_in: Color32::from_rgb(0x1f, 0x2c, 0x34),
+            bubble_out: Color32::from_rgb(0x00, 0x5c, 0x4b),
+            link: Color32::from_rgb(0x53, 0xbd, 0xeb),
+            read: Color32::from_rgb(0x53, 0xbd, 0xeb),
+            focus: None,
+            bubbles: BubbleStyle::IPhone,
+            glass_tint: 0.5,
         }
     }
 
@@ -269,7 +347,7 @@ impl Palette {
                 Some((self.bubble_out, bottom))
             }
             BubbleStyle::MonoSilver => Some((self.bubble_out, MONO_SILVER_BUBBLE[1])),
-            BubbleStyle::WhatsApp => None,
+            BubbleStyle::WhatsApp | BubbleStyle::IPhone => None,
         }
     }
 
@@ -277,7 +355,18 @@ impl Palette {
     /// pills and tints, on every platform. Whether the desktop also shows
     /// through the window is [`crate::backdrop::active`].
     pub fn vibrant(&self) -> bool {
-        self.bubbles == BubbleStyle::Messages
+        matches!(self.bubbles, BubbleStyle::Messages | BubbleStyle::IPhone)
+    }
+
+    /// Whether this is the WA iPhone theme.
+    pub fn iphone(&self) -> bool {
+        self.bubbles == BubbleStyle::IPhone
+    }
+
+    /// A glass tint scaled by the transparency slider: at 0 the glass is
+    /// ultra clear, at 1 fully tinted, halfway is the designed strength.
+    fn glass_scaled(&self, tint: f32) -> f32 {
+        (tint * (0.35 + self.glass_tint.clamp(0.0, 1.0) * 1.3)).min(1.0)
     }
 
     /// The chat list's background. Over a window's material it only darkens
@@ -322,22 +411,22 @@ impl Palette {
     pub fn vibrant_header(&self, color: Color32) -> Color32 {
         // A light veil over dark content reads as fog where a dark one
         // reads as shade, so the light palette's is thinner.
-        color.gamma_multiply(if self.dark {
+        color.gamma_multiply(self.glass_scaled(if self.dark {
             HEADER_TINT
         } else {
             LIGHT_HEADER_TINT
-        })
+        }))
     }
 
     /// A glass pill under a vibrant header's name or buttons: much more of
     /// `color` than the veil, so text on it reads over any picture.
     pub fn vibrant_pill(&self, color: Color32) -> Color32 {
         // White glass reads as an opaque box well before dark glass does.
-        color.gamma_multiply(if self.dark {
+        color.gamma_multiply(self.glass_scaled(if self.dark {
             PILL_TINT
         } else {
             LIGHT_PILL_TINT
-        })
+        }))
     }
 
     /// A see-through tint of the text colour, for surfaces over a vibrant
@@ -356,7 +445,10 @@ impl Palette {
 
     /// The faint edge around glass.
     pub fn glass_edge(&self) -> Stroke {
-        Stroke::new(1.0, self.text.gamma_multiply(0.08))
+        // Liquid Glass has a bright specular rim; the plainer glass keeps
+        // its faint edge.
+        let strength = if self.iphone() { 0.22 } else { 0.08 };
+        Stroke::new(1.0, self.text.gamma_multiply(strength))
     }
 
     /// The colour of focus outlines: the theme's `focus`, or its accent.
@@ -758,7 +850,13 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     // cairo draw it; egui's dark curve (2c - c²) made text heavier than GTK's.
     text_rendering().apply_to_visuals(visuals);
     visuals.panel_fill = palette.panel;
-    visuals.window_fill = palette.overlay;
+    visuals.window_fill = if palette.iphone() {
+        // Context menus and the reaction tray are Liquid Glass: the
+        // conversation stays visible behind them.
+        palette.overlay.gamma_multiply(palette.glass_scaled(0.82))
+    } else {
+        palette.overlay
+    };
     visuals.extreme_bg_color = palette.surface;
     visuals.faint_bg_color = palette.surface;
     visuals.code.bg_color = palette.surface;
@@ -769,10 +867,19 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.focus());
     visuals.window_stroke = Stroke::new(1.0, palette.outline);
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
-    visuals.menu_corner_radius = CornerRadius::same(RADIUS);
+    visuals.menu_corner_radius = CornerRadius::same(if palette.iphone() {
+        RADIUS + 8
+    } else {
+        RADIUS
+    });
     visuals.window_shadow = palette.modal_shadow();
     visuals.popup_shadow = palette.float_shadow();
-    let corner = CornerRadius::same(RADIUS_SMALL + 2);
+    let corner = CornerRadius::same(if palette.iphone() {
+        // Concentric, capsule-leaning controls.
+        RADIUS + 4
+    } else {
+        RADIUS_SMALL + 2
+    });
     for widget in [
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,
@@ -808,7 +915,10 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
         (TextStyle::Small, FontId::new(11.5, Proportional)),
         (TextStyle::Body, FontId::new(14.0, Proportional)),
         (TextStyle::Button, FontId::new(14.0, Proportional)),
-        (TextStyle::Heading, FontId::new(22.0, Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(if palette.iphone() { 28.0 } else { 22.0 }, Proportional),
+        ),
         (TextStyle::Monospace, FontId::new(13.0, Monospace)),
     ]
     .into();
@@ -1771,6 +1881,8 @@ mod tests {
             ("messages", Palette::messages()),
             ("messages light", Palette::messages_light()),
             ("mono silver", Palette::mono_silver()),
+            ("wa iphone", Palette::iphone_dark()),
+            ("wa iphone light", Palette::iphone_light()),
         ] {
             let mut pairs = Vec::new();
             for (surface, background) in [
@@ -1810,6 +1922,22 @@ mod tests {
             ],
             4.5,
         );
+    }
+
+    /// The glass slider runs from ultra clear to fully tinted, and the
+    /// WA iPhone palettes are glass themes with green bubbles.
+    #[test]
+    fn glass_slider_scales_the_tint() {
+        for mut palette in [Palette::iphone_light(), Palette::iphone_dark()] {
+            assert!(palette.vibrant() && palette.iphone());
+            palette.glass_tint = 0.0;
+            let clear = palette.glass().a();
+            palette.glass_tint = 0.5;
+            let middle = palette.glass().a();
+            palette.glass_tint = 1.0;
+            let tinted = palette.glass().a();
+            assert!(clear < middle && middle <= tinted, "{clear} {middle} {tinted}");
+        }
     }
 
     /// Links in others' Messages bubbles reach WCAG AA, as does their

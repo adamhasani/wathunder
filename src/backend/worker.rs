@@ -1515,6 +1515,7 @@ pub async fn run(
         group_info_tries: HashMap::new(),
         group_info_retry: Vec::new(),
         presence_subscribed: HashSet::new(),
+        presence_asked: HashMap::new(),
         presence_waiting: HashSet::new(),
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
@@ -1808,6 +1809,7 @@ impl Worker {
                 // Only a request already made can fail; an unlink since then
                 // forgot it.
                 if self.presence_subscribed.remove(&chat) {
+                    self.presence_asked.remove(&chat);
                     self.presence_waiting.insert(chat);
                 }
             }
@@ -2238,6 +2240,10 @@ struct Worker {
     group_info_retry: Vec<(Instant, String)>,
     /// Direct chats whose contact's presence was asked for.
     presence_subscribed: HashSet<String>,
+    /// When each contact's presence was last asked for, so opening a chat
+    /// re-asks (WhatsApp Web shows a fresh last seen on open) without
+    /// spamming a subscribe per click.
+    presence_asked: HashMap<String, Instant>,
     /// Direct chats whose contact's presence is asked for once connected.
     presence_waiting: HashSet<String>,
     /// Chosen folder for new downloads, when not the cache.
@@ -12774,10 +12780,13 @@ impl Worker {
         }
     }
 
-    /// Asks for a contact's online state and last seen, once per contact. A
-    /// request made before the connection, as for the chat reopened at
-    /// startup, or one that fails waits for the next connection. The library
-    /// renews the ones that were sent.
+    /// Asks for a contact's online state and last seen. Opening the chat
+    /// asks again, as WhatsApp Web does, so the header's online / last seen
+    /// is fresh; asks are throttled per contact. A request made before the
+    /// connection, as for the chat reopened at startup, or one that fails
+    /// waits for the next connection. The library renews the ones that were
+    /// sent. A contact who hides their last seen simply never answers with
+    /// one, and the header stays empty.
     fn subscribe_presence(&mut self, chat: ChatId) {
         let Some(jid) = Self::jid_of(&chat) else {
             return;
@@ -12790,9 +12799,16 @@ impl Worker {
             self.presence_waiting.insert(chat);
             return;
         };
-        if !self.presence_subscribed.insert(chat.clone()) {
+        let now = Instant::now();
+        if self
+            .presence_asked
+            .get(&chat)
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+        {
             return;
         }
+        self.presence_asked.insert(chat.clone(), now);
+        self.presence_subscribed.insert(chat.clone());
         let sender = self.wa_sender.clone();
         tokio::spawn(async move {
             let target = presence_target(&client, jid).await;
@@ -26776,6 +26792,7 @@ mod receipt_tests {
             group_info_tries: HashMap::new(),
             group_info_retry: Vec::new(),
             presence_subscribed: HashSet::new(),
+            presence_asked: HashMap::new(),
             presence_waiting: HashSet::new(),
             download_folder: None,
             cleaned_download_folders: HashSet::new(),

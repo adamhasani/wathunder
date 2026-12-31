@@ -602,7 +602,7 @@ pub struct Settings {
     /// The current proxy endpoint the reader agreed calls may bypass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remembered_call_proxy: Option<crate::proxy::CallProxyKey>,
-    /// Ask GitHub once a day whether a newer release exists.
+    /// Ask GitHub hourly whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
     pub download_updates_automatically: bool,

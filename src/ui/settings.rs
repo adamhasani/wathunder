@@ -932,7 +932,7 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Check for updates"),
         translated(
             locale,
-            "Asks GitHub once a day, sending only the WAThunder version.",
+            "Asks GitHub every hour, sending only the WAThunder version.",
         ),
         |settings| &mut settings.check_for_updates,
     );
@@ -2160,6 +2160,13 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
             if theme::soft_button(ui, &palette, Some(Icon::Download), &label, false).clicked() {
                 app.actions.push(Action::ShowUpdate);
             }
+        } else {
+            // The manual check also lives here, where people look for it,
+            // not only in the System section.
+            let label = crate::i18n::gettext(app.locale, "Check for updates");
+            if theme::soft_button(ui, &palette, Some(Icon::Refresh), &label, false).clicked() {
+                app.actions.push(Action::CheckForUpdates);
+            }
         }
         if theme::soft_button(
             ui,
@@ -2651,7 +2658,7 @@ mod tests {
 
     fn window(locale: Locale) -> Section {
         let mut window = Section::new(translated(locale, "Notifications"));
-        window.toggle("Check for updates", "Ask GitHub once a day.", |settings| {
+        window.toggle("Check for updates", "Ask GitHub every hour.", |settings| {
             &mut settings.check_for_updates
         });
         let (title, description) = sound_text(locale, false);

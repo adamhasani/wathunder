@@ -6,9 +6,15 @@
 //! WAThunder keeps its names, its key, its proxy and its interface.
 
 pub use fastframe_update::{
-    CHECK_INTERVAL, DownloadState, Installation, Kind, Prepared, Release, Source, Unsupported,
-    Updater,
+    DownloadState, Installation, Kind, Prepared, Release, Source, Unsupported, Updater,
 };
+
+/// How often a running copy asks GitHub for a newer release. Upstream's
+/// day is too slow for this fork, which can release several times a day:
+/// a copy that checked just before a release would sit on the old version
+/// for up to 24 hours with no prompt (seen live with 0.23.12). The first
+/// check still happens at startup, and Settings has a manual check.
+pub const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 use fastframe_update::{MacConfig, ReqwestTransport, UpdateConfig};
 
 /// How the last check for a newer release went. A release it found is

@@ -5378,7 +5378,7 @@ impl Worker {
                                 // which leaves only the bare id to show. Every
                                 // id goes, named or not: the list is also what
                                 // tells a followed channel from a stale one.
-                                let names = list
+                                let names: Vec<(String, String)> = list
                                     .iter()
                                     .map(|channel| (channel.jid.to_string(), channel.name.clone()))
                                     .collect();
@@ -5388,7 +5388,39 @@ impl Worker {
                                         Some((channel.jid.to_string(), channel.muted?))
                                     })
                                     .collect();
+                                let channel_ids: Vec<_> =
+                                    names.iter().map(|(chat, _)| chat.clone()).collect();
                                 let _ = channels.send(Command::ChannelNames { generation, names });
+                                // Content too: history sync carries few or
+                                // no channel posts, so fetch the recent
+                                // ones from the server for each channel.
+                                for chat in channel_ids {
+                                    let Ok(jid) = chat.parse::<Jid>() else {
+                                        continue;
+                                    };
+                                    match followed.newsletter().get_messages(jid, 50, None).await {
+                                        Ok(posts) => {
+                                            let messages = posts
+                                                .into_iter()
+                                                .filter_map(|post| {
+                                                    Some((
+                                                        post.message_id?.to_string(),
+                                                        post.timestamp as i64,
+                                                        post.is_sender,
+                                                        post.message?,
+                                                    ))
+                                                })
+                                                .collect();
+                                            let _ = channels.send(Command::ChannelHistory {
+                                                chat,
+                                                messages,
+                                            });
+                                        }
+                                        Err(error) => {
+                                            log::debug!("channel posts not fetched: {error}");
+                                        }
+                                    }
+                                }
                                 let _ = channels.send(Command::ChannelMutes(mutes));
                                 let _ = channels.send(Command::ChannelPictures(Some(pictures)));
                             }
@@ -11015,6 +11047,27 @@ impl Worker {
                 }
             }
             Command::ChannelPictures(list) => self.channel_pictures_listed(list),
+            Command::ChannelHistory { chat, messages } => {
+                let Ok(jid) = chat.parse::<Jid>() else {
+                    return;
+                };
+                for (id, at, from_me, message) in messages {
+                    let info = MessageInfo {
+                        id: id.into(),
+                        source: MessageSource {
+                            chat: jid.clone(),
+                            sender: jid.clone(),
+                            is_from_me: from_me,
+                            ..Default::default()
+                        },
+                        timestamp: whatsapp_rust::wacore::time::from_secs(at)
+                            .unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    self.ingest(&Arc::new(message), &info);
+                }
+                self.emit_chat(&chat);
+            }
             Command::SetFavorite(chat, favorite) => self.set_favorite_chat(&chat, favorite),
             Command::FavoritesSent {
                 through,

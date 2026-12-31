@@ -1497,6 +1497,12 @@ pub enum Command {
     /// Internal: the pictures of followed channels, or `None` when the list
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
+    /// Internal: a followed channel's recent posts, fetched from the
+    /// server so a channel history sync never carried still has content.
+    ChannelHistory {
+        chat: ChatId,
+        messages: Vec<(String, i64, bool, whatsapp_rust::waproto::whatsapp::Message)>,
+    },
     /// Looks up the group behind an invite code without joining.
     PreviewInvite(crate::model::InviteTarget),
     /// Joins the group behind an invite code.

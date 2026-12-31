@@ -10054,6 +10054,9 @@ impl App {
                 self.location_draft.clear();
                 self.dialog = None;
             }
+            Action::RetryWaiting { chat, message } => {
+                self.backend.send(Command::RetryWaiting { chat, message });
+            }
             Action::RefreshPoll { chat, message } => {
                 if let Some(row) = self
                     .conversations

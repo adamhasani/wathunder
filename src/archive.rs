@@ -3435,6 +3435,33 @@ impl Archive {
         Ok(None)
     }
 
+    /// Recent "waiting for this message" placeholders, newest first, so a
+    /// reconnect (or a manual retry) can ask the phone for them again. The
+    /// first request is made when the message arrives; if the phone was
+    /// away then, nothing ever asked again and the placeholder stuck.
+    pub fn waiting_placeholders(&self, since: i64, limit: usize) -> Result<Vec<Message>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id FROM messages
+             WHERE timestamp >= ?1
+               AND json_valid(content)
+               AND json_extract(content, '$.kind') = 'unsupported'
+               AND json_extract(content, '$.what') = ?2
+             ORDER BY timestamp DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![since, crate::model::WAITING_FOR_MESSAGE, limit as i64],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (chat, id) = row?;
+            if let Some(message) = self.message(&chat, &id)? {
+                found.push(message);
+            }
+        }
+        Ok(found)
+    }
+
     pub fn message(&self, chat: &str, id: &str) -> Result<Option<Message>> {
         let mut statement = self.connection.prepare(
             "SELECT sender, sender_name, from_me, timestamp, content, status, quoted, reactions, edited, thumbnail, mentions, forwarded, delivered_at, read_at, history_order, revoked_by_sender
@@ -4501,6 +4528,38 @@ pub(crate) mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn waiting_placeholders_lists_recent_waiting_rows_only() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::open_with_key(&root.path().join("fixture.db"), &[7; 32]).unwrap();
+        let group = "fixture@g.us";
+        archive.ensure_chat(group, "Fixture").unwrap();
+        let mut waiting = message(group, "waiting-1", 1_000, false);
+        waiting.sender = "peer@s.whatsapp.net".into();
+        waiting.content = Content::Unsupported {
+            what: crate::model::WAITING_FOR_MESSAGE.into(),
+        };
+        archive.insert_message(&waiting, None).unwrap();
+        let mut old = waiting.clone();
+        old.id = "waiting-old".into();
+        old.timestamp = 10;
+        archive.insert_message(&old, None).unwrap();
+        let mut other = waiting.clone();
+        other.id = "unsupported-1".into();
+        other.content = Content::Unsupported {
+            what: "event".into(),
+        };
+        archive.insert_message(&other, None).unwrap();
+        archive
+            .insert_message(&message(group, "text-1", 1_001, false), None)
+            .unwrap();
+
+        let found = archive.waiting_placeholders(500, 50).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "waiting-1");
+        assert_eq!(found[0].sender, "peer@s.whatsapp.net");
     }
 
     pub(crate) fn message(chat: &str, id: &str, timestamp: i64, from_me: bool) -> Message {

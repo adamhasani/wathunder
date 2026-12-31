@@ -5331,6 +5331,7 @@ impl Worker {
                 self.recover_stars();
                 self.wasa_bot_failure_resynced = false;
                 self.recover_wasa_roots();
+                self.retry_waiting_placeholders();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
@@ -7303,6 +7304,80 @@ impl Worker {
         }
     }
 
+    /// Asks the phone again for one waiting placeholder, by PDO
+    /// placeholder-resend. The library already asks once when the message
+    /// arrives (and sends a retry receipt to the sender for a decrypt
+    /// failure); if the phone was away then, nothing asked again and the
+    /// placeholder stuck at "Waiting for this message" forever.
+    fn retry_waiting(&mut self, chat: &str, id: &str) {
+        let Some(row) = self.archive.message(chat, id).ok().flatten() else {
+            return;
+        };
+        self.ask_phone_for_waiting(&row);
+    }
+
+    /// On every (re)connect, re-ask the phone for recent waiting
+    /// placeholders: a new connection may reach a phone that was away
+    /// when the first request was made.
+    fn retry_waiting_placeholders(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs() as i64)
+            .unwrap_or(0);
+        // Two weeks: past that the phone has usually dropped the message
+        // from what it will resend, and asking only makes noise.
+        let since = now - 14 * 24 * 60 * 60;
+        match self.archive.waiting_placeholders(since, 50) {
+            Ok(rows) => {
+                if !rows.is_empty() {
+                    log::info!(
+                        "asking the phone again for {} waiting placeholder(s)",
+                        rows.len()
+                    );
+                }
+                for row in &rows {
+                    self.ask_phone_for_waiting(row);
+                }
+            }
+            Err(error) => log::warn!("could not list waiting placeholders: {error}"),
+        }
+    }
+
+    fn ask_phone_for_waiting(&mut self, row: &Message) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !matches!(self.status, LinkStatus::Connected) {
+            return;
+        }
+        let (Some(chat), Some(sender)) = (Self::jid_of(&row.chat), Self::jid_of(&row.sender))
+        else {
+            return;
+        };
+        let info = std::sync::Arc::new(MessageInfo {
+            id: row.id.clone().into(),
+            source: MessageSource {
+                is_group: chat.is_group() || chat.is_broadcast_list(),
+                is_from_me: row.from_me,
+                chat,
+                sender,
+                ..Default::default()
+            },
+            timestamp: whatsapp_rust::wacore::time::from_secs(row.timestamp.max(0))
+                .unwrap_or_default(),
+            ..Default::default()
+        });
+        tokio::spawn(async move {
+            match client.retry_pdo_placeholder_resend_request(&info).await {
+                Ok(Some(_)) => log::info!("asked the phone again for {}", info.id),
+                Ok(None) => log::debug!("phone request already pending for {}", info.id),
+                Err(error) => {
+                    log::warn!("could not ask the phone again for {}: {error}", info.id)
+                }
+            }
+        });
+    }
+
     /// Stores a placeholder for a message this device could not open, so
     /// it never vanishes without a trace. That includes our own messages
     /// sent from the phone: WhatsApp keeps some of them, such as live
@@ -9021,6 +9096,7 @@ impl Worker {
                 }
             }
             Command::RefreshPoll { chat, message } => self.refresh_poll(chat, message),
+            Command::RetryWaiting { chat, message } => self.retry_waiting(&chat, &message),
             Command::PollHistoryFailed {
                 chat,
                 message,
@@ -16726,8 +16802,26 @@ fn classify_base(base: &wa::Message) -> Option<Content> {
     if let Some(invite) = base.group_invite_message.as_option() {
         return Some(group_invites::content(invite));
     }
-    if base.event_message.is_set() {
-        return unsupported("event");
+    if let Some(event) = base.event_message.as_option() {
+        // An event's name and description are readable even without a
+        // dedicated card; show them rather than a generic placeholder.
+        let mut text = String::from("\u{1f4c5} ");
+        text.push_str(non_empty(&event.name).as_deref().unwrap_or("Event"));
+        if event.is_canceled == Some(true) {
+            text.push_str(" (canceled)");
+        }
+        if let Some(description) = non_empty(&event.description) {
+            text.push_str("\n");
+            text.push_str(&description);
+        }
+        if let Some(link) = non_empty(&event.join_link) {
+            text.push_str("\n");
+            text.push_str(&link);
+        }
+        return Some(Content::Text {
+            text,
+            preview: None,
+        });
     }
     if let Some(pack) = base.sticker_pack_message.as_option() {
         return Some(stickers::sticker_pack_content(pack));

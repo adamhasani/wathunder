@@ -8537,6 +8537,7 @@ fn message_menu_labels(locale: crate::i18n::Locale) -> Vec<String> {
         gettext(locale, "Download"),
         gettext(locale, "Message info"),
         gettext(locale, "Reload earlier messages"),
+        gettext(locale, "Ask phone again"),
         gettext(locale, "Copy message ID"),
     ]
     .into_iter()
@@ -9226,6 +9227,20 @@ fn context_menu(
             chat: chat.clone(),
             message: message.id.clone(),
         }));
+    }
+    if matches!(&message.content, Content::Unsupported { what } if what == crate::model::WAITING_FOR_MESSAGE)
+        && widgets::menu_item_enabled(
+            ui,
+            &palette,
+            Some(Icon::Refresh),
+            &crate::i18n::gettext(view.locale, "Ask phone again"),
+            view.connected,
+        )
+    {
+        actions.push(Action::RetryWaiting {
+            chat: chat.clone(),
+            message: message.id.clone(),
+        });
     }
     if widgets::menu_item_enabled(
         ui,

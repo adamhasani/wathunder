@@ -237,6 +237,11 @@ pub enum Command {
         chat: ChatId,
         message: String,
     },
+    /// Ask the phone again for a "waiting for this message" placeholder.
+    RetryWaiting {
+        chat: ChatId,
+        message: String,
+    },
     PollHistoryFailed {
         chat: ChatId,
         message: String,

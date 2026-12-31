@@ -1672,6 +1672,11 @@ impl Content {
             return disappearing_summary(locale, *seconds);
         }
         if let Self::Unsupported { what } = self {
+            // A waiting placeholder is not an unsupported type: the chat
+            // list says what the bubble says.
+            if what == WAITING_FOR_MESSAGE {
+                return crate::i18n::gettext(locale, "Waiting for this message").into_owned();
+            }
             let summary = format!("Unsupported message ({})", unsupported_kind(locale, what));
             return localized_summary(locale, &summary).into_owned();
         }
@@ -1749,6 +1754,9 @@ impl Content {
                     .unwrap_or_else(|| "Disappearing messages changed".to_owned())
             }
             Self::Revoked => "This message was deleted".to_owned(),
+            Self::Unsupported { what } if what == WAITING_FOR_MESSAGE => {
+                "Waiting for this message".to_owned()
+            }
             Self::Unsupported { what } => format!("Unsupported message ({what})"),
             Self::PhoneOnly {
                 live_location: true,
@@ -2312,6 +2320,13 @@ pub fn unsupported_kind(locale: crate::i18n::Locale, what: &str) -> std::borrow:
 /// which is said in the language too. A summary of text must not come here: a
 /// message that reads "Location: home" is the sender's words.
 pub fn localized_summary(locale: crate::i18n::Locale, summary: &str) -> std::borrow::Cow<'_, str> {
+    // A preview stored before waiting placeholders got their own summary
+    // still says "Unsupported message (Waiting...)"; say what it is.
+    if summary == "Unsupported message (Waiting for this message. Open WhatsApp on your phone)"
+        || summary == "Waiting for this message"
+    {
+        return crate::i18n::gettext(locale, "Waiting for this message");
+    }
     // The longest label that fits, so "Video message" is not read as "Video".
     let label = SUMMARY_LABELS
         .into_iter()
@@ -4099,6 +4114,11 @@ pub enum Action {
         draft: PollDraft,
     },
     RefreshPoll {
+        chat: ChatId,
+        message: String,
+    },
+    /// Ask the phone again for a "waiting for this message" placeholder.
+    RetryWaiting {
         chat: ChatId,
         message: String,
     },
@@ -5937,13 +5957,7 @@ mod tests {
                 Locale::Spanish,
                 "Unsupported message (Waiting for this message. Open WhatsApp on your phone)"
             ),
-            format!(
-                "{label} ({})",
-                unsupported_kind(
-                    Locale::Spanish,
-                    "Waiting for this message. Open WhatsApp on your phone"
-                )
-            )
+            crate::i18n::gettext(Locale::Spanish, "Waiting for this message")
         );
         assert_eq!(
             localized_summary(

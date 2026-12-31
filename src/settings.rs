@@ -447,6 +447,14 @@ fn iphone_emoji_default() -> bool {
     true
 }
 
+fn blur_category_default() -> bool {
+    true
+}
+
+fn blur_intensity_default() -> f32 {
+    0.5
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -477,6 +485,16 @@ pub struct Settings {
     /// (privacy, WA-mod style). Off by default.
     #[serde(default)]
     pub blur_chat_list: bool,
+    /// Which parts the blur censors (WA Privacy style toggles).
+    #[serde(default = "blur_category_default")]
+    pub blur_names: bool,
+    #[serde(default = "blur_category_default")]
+    pub blur_previews: bool,
+    #[serde(default)]
+    pub blur_avatars: bool,
+    /// Censor strength, 0 (faint) to 1 (solid).
+    #[serde(default = "blur_intensity_default")]
+    pub blur_intensity: f32,
     /// iPhone-style emoji: the bundled Noto Color Emoji (glossy, the closest
     /// open set to Apple's) instead of the platform's. Apple Color Emoji
     /// itself is closed-licensed and cannot be bundled. Restart to apply.
@@ -759,6 +777,10 @@ impl Default for Settings {
             glass_tint: 0.5,
             hd_downloads: true,
             blur_chat_list: false,
+            blur_names: true,
+            blur_previews: true,
+            blur_avatars: false,
+            blur_intensity: 0.5,
             iphone_emoji: true,
             font: FontChoice::System,
             custom_titlebar: false,

@@ -1048,7 +1048,11 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
                 community: None,
                 muted: row.muted,
                 pinned: false,
-                blurred: app.settings.blur_chat_list && !response.hovered() && !row.open,
+                blurred: app.settings.blur_chat_list && app.settings.blur_names && !response.hovered() && !row.open,
+                blur_avatar: app.settings.blur_chat_list
+                    && app.settings.blur_avatars
+                    && !response.hovered(),
+                blur_intensity: app.settings.blur_intensity,
             },
         );
         // The account it came to, ringed in the row's own colour, where
@@ -2119,7 +2123,11 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     .map(|(name, color)| (name.as_str(), *color)),
                 muted,
                 pinned: chat.pinned,
-                blurred: app.settings.blur_chat_list && !response.hovered() && !selected,
+                blurred: app.settings.blur_chat_list && app.settings.blur_names && !response.hovered() && !selected,
+                blur_avatar: app.settings.blur_chat_list
+                    && app.settings.blur_avatars
+                    && !response.hovered(),
+                blur_intensity: app.settings.blur_intensity,
             },
         );
         let mut x = left;
@@ -2273,14 +2281,18 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         } else {
             widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
         };
-        if app.settings.blur_chat_list && !response.hovered() && !selected {
+        if app.settings.blur_chat_list
+            && app.settings.blur_previews
+            && !response.hovered()
+            && !selected
+        {
             // Dim anything painted beside the preview (sender, draft) too.
             ui.painter().rect_filled(
                 Rect::from_min_max(pos2(left, line_y - 2.0), pos2(badge_right, line_y + 18.0)),
                 4.0,
                 palette.panel.gamma_multiply(0.72),
             );
-            paint_blurred(&preview, ui, pos2(x, line_y), preview_color);
+            paint_blurred(&preview, ui, pos2(x, line_y), preview_color, app.settings.blur_intensity);
         } else {
             preview.paint(ui, pos2(x, line_y), preview_color);
         }
@@ -2336,6 +2348,8 @@ struct RowHead<'a> {
     muted: bool,
     pinned: bool,
     blurred: bool,
+    blur_avatar: bool,
+    blur_intensity: f32,
 }
 
 /// A message's preview on one line. Mirrored, it reads as a right-to-left
@@ -2379,7 +2393,7 @@ struct RowLine {
 /// all, only soft word-shaped bars where the words would be, layered from
 /// a wide faint halo to a denser core so the edges melt like a real blur.
 /// Nothing readable survives, and there is no doubled-text look.
-fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egui::Color32) {
+fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, intensity: f32) {
     let size = line.size();
     if size.x < 4.0 || size.y < 4.0 {
         return;
@@ -2408,7 +2422,7 @@ fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egu
                 pos2(x + width + grow, top + height + grow * 0.7),
             );
             ui.painter()
-                .rect_filled(rect, height / 2.0 + grow, color.gamma_multiply(alpha));
+                .rect_filled(rect, height / 2.0 + grow, color.gamma_multiply(alpha * (0.45 + 1.1 * intensity.clamp(0.0, 1.0))));
         }
         x += width + 7.0;
     }
@@ -2428,6 +2442,25 @@ fn paint_row_head(
     }
     let avatar_rect = row_avatar(rect);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
+    if head.blur_avatar {
+        // Censor the picture with soft concentric discs; no image shows.
+        let center = avatar_rect.center();
+        let radius = avatar_rect.width() / 2.0;
+        for (scale, alpha) in [(1.0, 0.55), (0.78, 0.45), (0.55, 0.35)] {
+            ui.painter().circle_filled(
+                center,
+                radius * scale,
+                palette
+                    .dim
+                    .gamma_multiply(alpha * (0.5 + head.blur_intensity)),
+            );
+        }
+        ui.painter().circle_filled(
+            center,
+            radius,
+            palette.panel.gamma_multiply(0.35 + 0.45 * head.blur_intensity),
+        );
+    }
     if head.disappearing {
         widgets::paint_disappearing_badge(ui, palette, avatar_rect);
     }
@@ -2488,7 +2521,13 @@ fn paint_row_head(
     let name_width = (name_right - left).max(0.0);
     let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
     if head.blurred {
-        paint_blurred(&name, ui, pos2(left, name_top), palette.text);
+        paint_blurred(
+            &name,
+            ui,
+            pos2(left, name_top),
+            palette.text,
+            head.blur_intensity,
+        );
     } else {
         name.paint(ui, pos2(left, name_top), palette.text);
     }

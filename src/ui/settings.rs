@@ -575,6 +575,37 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.blur_chat_list,
     );
     chats.toggle(
+        translated(locale, "Blur names"),
+        translated(locale, "Censor chat names in the list."),
+        |settings| &mut settings.blur_names,
+    );
+    chats.toggle(
+        translated(locale, "Blur previews"),
+        translated(locale, "Censor message previews in the list."),
+        |settings| &mut settings.blur_previews,
+    );
+    chats.toggle(
+        translated(locale, "Blur profile pictures"),
+        translated(locale, "Censor profile pictures in the list."),
+        |settings| &mut settings.blur_avatars,
+    );
+    chats.row(
+        translated(locale, "Blur intensity"),
+        translated(locale, "How solid the censor bars are."),
+        move |ui, app| {
+            let mut intensity = app.settings.blur_intensity;
+            let response = ui.add(
+                egui::Slider::new(&mut intensity, 0.0..=1.0)
+                    .show_value(false)
+                    .text(crate::i18n::gettext(app.locale, "Blur intensity")),
+            );
+            if response.changed() {
+                app.settings.blur_intensity = intensity;
+                app.actions.push(Action::SettingsChanged);
+            }
+        },
+    );
+    chats.toggle(
         translated(locale, "iPhone-style emoji"),
         translated(
             locale,

@@ -13,6 +13,45 @@ use whatsapp_rust::waproto::whatsapp::AIRichResponseSubMessage;
 /// What an unreadable reply is called in its placeholder.
 const UNREADABLE: &str = "Meta AI reply";
 
+/// What a direct message to a native `@bot` needs before it goes out, the
+/// way WA Web and Baileys prepare it (`prepareMessageForBot` +
+/// `buildDirectBotNode`): a 32-byte `messageSecret` the bot encrypts its
+/// `msmsg` reply with, the bot's default persona in `botMetadata`, and the
+/// `<bot>` stanza child that marks a direct bot chat. Without them the
+/// server accepts the stanza (one tick) and the bot never answers: that is
+/// what Meta AI did with plain DM sends. Returns the stanza node to attach.
+pub(super) fn prepare_direct_bot(
+    message: &mut wa::Message,
+    bot: &Jid,
+) -> whatsapp_rust::wacore_binary::Node {
+    let context = message.message_context_info.get_or_insert_default();
+    if context
+        .message_secret
+        .as_deref()
+        .is_none_or(|secret| secret.len() != 32)
+    {
+        context.message_secret = Some(rand::random::<[u8; 32]>().to_vec());
+    }
+    let meta = context.bot_metadata.get_or_insert_default();
+    if meta.persona_id.as_deref().is_none_or(str::is_empty) {
+        meta.persona_id = Some(match bot.user_base() {
+            // Muse (Hatch) and Meta AI default personas, as Baileys ships.
+            "1807055946647697" => "1807055946647697$1".to_owned(),
+            _ => "867051314767696$760019659443059".to_owned(),
+        });
+    }
+    let mut node = whatsapp_rust::NodeBuilder::new("bot")
+        .attr("agent_engagement_type", "direct_chat");
+    // Hatch/Muse and sidechat bots omit persona_type; Meta AI is "default".
+    if !matches!(
+        bot.user_base(),
+        "1807055946647697" | "2942131436135992" | "867051314767696555"
+    ) {
+        node = node.attr("persona_type", "default");
+    }
+    node.build()
+}
+
 /// The message inside a Meta AI invocation, unwrapped like the library's own
 /// wrappers.
 pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
@@ -74,8 +113,18 @@ fn collect_unified(value: &serde_json::Value, parts: &mut Vec<String>) {
                 .get("__typename")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            let text = map.get("text").and_then(serde_json::Value::as_str);
-            if kind.contains("Markdown") || kind.contains("TextUX") {
+            let text = ["text", "markdown", "content", "body"]
+                .iter()
+                .find_map(|field| map.get(*field).and_then(serde_json::Value::as_str));
+            // Muse replies ride the same unified payload with other
+            // primitive names; any text-bearing primitive that is not an
+            // HTML card reads as text.
+            if (kind.contains("Markdown")
+                || kind.contains("TextUX")
+                || kind.contains("Text")
+                || kind.contains("Paragraph"))
+                && !kind.contains("Html")
+            {
                 if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
                     parts.push(text.trim_end().to_owned());
                     return;
@@ -388,5 +437,71 @@ mod tests {
             proto
         };
         assert_eq!(classify(&key_share), None);
+    }
+    #[test]
+    fn a_direct_bot_send_carries_secret_persona_and_bot_node() {
+        for (jid, persona, persona_type) in [
+            (
+                "867051314767696@bot",
+                "867051314767696$760019659443059",
+                Some("default"),
+            ),
+            ("1807055946647697@bot", "1807055946647697$1", None),
+        ] {
+            let mut message = wa::Message::default();
+            message.conversation = Some("hi".into());
+            let bot: Jid = jid.parse().unwrap();
+            let node = prepare_direct_bot(&mut message, &bot);
+            let context = message.message_context_info.as_option().unwrap();
+            assert_eq!(context.message_secret.as_deref().map(<[u8]>::len), Some(32));
+            assert_eq!(
+                context
+                    .bot_metadata
+                    .as_option()
+                    .and_then(|meta| meta.persona_id.as_deref()),
+                Some(persona)
+            );
+            assert_eq!(node.tag, "bot");
+            assert_eq!(
+                node.attrs
+                    .get("agent_engagement_type")
+                    .map(|v| v.as_str().into_owned()),
+                Some("direct_chat".to_owned())
+            );
+            assert_eq!(
+                node.attrs
+                    .get("persona_type")
+                    .map(|v| v.as_str().into_owned()),
+                persona_type.map(str::to_owned)
+            );
+        }
+    }
+
+    #[test]
+    fn a_unified_reply_with_other_primitive_names_reads_as_text() {
+        let json = serde_json::json!({
+            "sections": [
+                {"primitive": {"__typename": "GenAIParagraphPrimitive",
+                    "markdown": "Jawaban Muse di sini."}},
+                {"primitive": {"__typename": "GenAIaeacdsnwHtmlPrimitive",
+                    "text": "<html>markup</html>"}},
+            ]
+        })
+        .to_string();
+        let mut proto = wa::Message::default();
+        proto.rich_response_message = MessageField::some({
+            let mut proto = AIRichResponseMessage::default();
+            proto.unified_response = MessageField::some({
+                let mut proto =
+                    whatsapp_rust::waproto::whatsapp::AIRichResponseUnifiedResponse::default();
+                proto.data = Some(json.into_bytes());
+                proto
+            });
+            proto
+        });
+        assert_eq!(
+            classify(&proto),
+            Some(Content::text("Jawaban Muse di sini."))
+        );
     }
 }

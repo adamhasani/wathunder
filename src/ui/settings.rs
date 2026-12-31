@@ -566,6 +566,22 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.hd_downloads,
     );
+    chats.toggle(
+        translated(locale, "Blur chat list"),
+        translated(
+            locale,
+            "Names and message previews stay blurred until you hover a chat. Clicking opens it as usual.",
+        ),
+        |settings| &mut settings.blur_chat_list,
+    );
+    chats.toggle(
+        translated(locale, "iPhone-style emoji"),
+        translated(
+            locale,
+            "Glossy emoji like an iPhone's, from the bundled open Noto set. Restart WAThunder to apply.",
+        ),
+        |settings| &mut settings.iphone_emoji,
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(

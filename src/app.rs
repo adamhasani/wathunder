@@ -21491,10 +21491,10 @@ mod tests {
         let ctx = egui::Context::default();
         app.apply(Action::CreateStickerPack("   ".into()), &ctx);
         app.apply(Action::CreateStickerPack("  Bom dia  ".into()), &ctx);
-        assert_eq!(app.sticker_shelf, StickerShelf::All, "no folder yet");
+        assert_eq!(app.sticker_shelf, StickerShelf::Favorites, "no folder yet");
         events.send(stickers_event(Vec::new())).unwrap();
         app.handle_events();
-        assert_eq!(app.sticker_shelf, StickerShelf::All, "an update waits");
+        assert_eq!(app.sticker_shelf, StickerShelf::Favorites, "an update waits");
         events
             .send(stickers_event(vec![
                 local_pack("Bom dia", "/packs/Bom dia 2"),

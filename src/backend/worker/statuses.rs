@@ -168,6 +168,83 @@ impl Worker {
         self.emit(Event::Statuses(statuses));
     }
 
+
+    /// Files the status posts a history chunk carries. WhatsApp sends the
+    /// current feed in the INITIAL_STATUS_V3 chunk as the status@broadcast
+    /// conversation; dropping that conversation (as every other broadcast
+    /// list is dropped) left Updates empty until a post arrived live.
+    pub(super) fn file_history_statuses(&mut self, messages: Vec<ParsedMessage>) {
+        let mut filed = false;
+        for message in messages {
+            if message.revoked_by_sender
+                || self.archive.status_removed(&message.id).unwrap_or(true)
+            {
+                continue;
+            }
+            let sender = if message.from_me {
+                self.me()
+            } else {
+                match &message.sender {
+                    Some(sender) => self.canonical_str(sender),
+                    None => continue,
+                }
+            };
+            let from_me = message.from_me || self.is_me(&sender);
+            let decoded = wa::Message::decode(&mut message.raw.as_slice()).ok();
+            let base = decoded.as_ref().map(|m| m.get_base_message());
+            if base.is_some_and(|b| b.reaction_message.is_set() || b.enc_reaction_message.is_set())
+            {
+                continue;
+            }
+            let background = base
+                .and_then(|b| b.extended_text_message.as_option())
+                .and_then(|text| text.background_argb);
+            let content = match message.content {
+                Content::Text { text, .. } => Content::Text {
+                    text,
+                    preview: None,
+                },
+                other => other,
+            };
+            let already_downloaded = self
+                .archive
+                .status(&message.id)
+                .ok()
+                .flatten()
+                .and_then(|stored| stored.content.media().and_then(|media| media.path.clone()))
+                .is_some();
+            let sender_name = message
+                .push_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| self.name_for(&sender));
+            let status = StatusUpdate {
+                id: message.id.clone(),
+                sender: sender.clone(),
+                sender_name,
+                timestamp: message.timestamp,
+                from_me,
+                content,
+                background,
+                viewed: from_me || message.status == Delivery::Read,
+                download_failed: false,
+            };
+            if self.archive.put_status(&status).is_err() {
+                continue;
+            }
+            let _ = self.archive.set_status_raw(&status.id, &message.raw);
+            filed = true;
+            if !already_downloaded
+                && let Some(image) = base.and_then(|b| b.image_message.as_option())
+            {
+                self.download_status_media(&status.id, &sender, StatusMedia::Image(image.clone()));
+            }
+        }
+        if filed {
+            self.emit_statuses();
+        }
+    }
+
     /// Files one incoming (or phone-sent) status post.
     pub(super) fn ingest_status(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
         let sender = if info.source.is_from_me {

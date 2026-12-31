@@ -161,7 +161,7 @@ const RECEIVED_SHELF: usize = 1000;
 
 /// Archive marker: favorites the phone synced before WAThunder followed them
 /// have been replayed.
-pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v1";
+pub(super) const FAVORITES_RECOVERED: &str = "favorite_stickers_recovered_v2";
 
 /// The phone's "Keep chats archived" lives in RegularLow too, and syncs
 /// from before WAThunder followed it consumed it, so it needs the same replay.

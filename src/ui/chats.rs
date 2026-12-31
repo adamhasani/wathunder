@@ -1048,6 +1048,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
                 community: None,
                 muted: row.muted,
                 pinned: false,
+                blurred: app.settings.blur_chat_list && !response.hovered() && !row.open,
             },
         );
         // The account it came to, ringed in the row's own colour, where
@@ -2118,6 +2119,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     .map(|(name, color)| (name.as_str(), *color)),
                 muted,
                 pinned: chat.pinned,
+                blurred: app.settings.blur_chat_list && !response.hovered() && !selected,
             },
         );
         let mut x = left;
@@ -2271,7 +2273,17 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         } else {
             widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
         };
-        preview.paint(ui, pos2(x, line_y), preview_color);
+        if app.settings.blur_chat_list && !response.hovered() && !selected {
+            // Dim anything painted beside the preview (sender, draft) too.
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(left, line_y - 2.0), pos2(badge_right, line_y + 18.0)),
+                4.0,
+                palette.panel.gamma_multiply(0.72),
+            );
+            paint_blurred(&preview, ui, pos2(x, line_y), preview_color);
+        } else {
+            preview.paint(ui, pos2(x, line_y), preview_color);
+        }
     }
     let card = (widgets::row_card(response.rect), theme::RADIUS + 2);
     spring_load(app, ui, &chat.id, response.rect, card);
@@ -2323,6 +2335,7 @@ struct RowHead<'a> {
     community: Option<(&'a str, egui::Color32)>,
     muted: bool,
     pinned: bool,
+    blurred: bool,
 }
 
 /// A message's preview on one line. Mirrored, it reads as a right-to-left
@@ -2361,6 +2374,16 @@ struct RowLine {
 }
 
 /// Paints a chat row's highlight, avatar, name, time and badges.
+
+/// Paints a line as a blur: the same glyphs at small offsets, faint, with
+/// no crisp centre copy, so shapes show but words do not. No GPU blur.
+fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egui::Color32) {
+    let faint = color.gamma_multiply(0.30);
+    for (dx, dy) in [(-1.6, 0.0), (1.6, 0.0), (0.0, -1.2), (0.0, 1.2), (-1.1, -0.9), (1.1, 0.9)] {
+        line.paint(ui, pos2(at.x + dx, at.y + dy), faint);
+    }
+}
+
 fn paint_row_head(
     ui: &egui::Ui,
     palette: &Palette,
@@ -2434,7 +2457,11 @@ fn paint_row_head(
     }
     let name_width = (name_right - left).max(0.0);
     let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
-    name.paint(ui, pos2(left, name_top), palette.text);
+    if head.blurred {
+        paint_blurred(&name, ui, pos2(left, name_top), palette.text);
+    } else {
+        name.paint(ui, pos2(left, name_top), palette.text);
+    }
 
     // Leave room for badges beside the latest-message preview. The last one
     // ends where the time above it does.

@@ -443,6 +443,10 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+fn iphone_emoji_default() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -469,6 +473,15 @@ pub struct Settings {
     /// Download the HD/original copy of a photo or video when the sender
     /// sent one, instead of the standard-quality copy.
     pub hd_downloads: bool,
+    /// Blur chat names and previews in the list until a row is hovered
+    /// (privacy, WA-mod style). Off by default.
+    #[serde(default)]
+    pub blur_chat_list: bool,
+    /// iPhone-style emoji: the bundled Noto Color Emoji (glossy, the closest
+    /// open set to Apple's) instead of the platform's. Apple Color Emoji
+    /// itself is closed-licensed and cannot be bundled. Restart to apply.
+    #[serde(default = "iphone_emoji_default")]
+    pub iphone_emoji: bool,
     /// The interface's typeface.
     pub font: FontChoice,
     /// Windows and Linux: draw WAThunder's own title bar and window buttons
@@ -745,6 +758,8 @@ impl Default for Settings {
             iphone_theme: false,
             glass_tint: 0.5,
             hd_downloads: true,
+            blur_chat_list: false,
+            iphone_emoji: true,
             font: FontChoice::System,
             custom_titlebar: false,
             interface_language: None,

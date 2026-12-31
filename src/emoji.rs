@@ -42,11 +42,32 @@ pub fn lookup(text: &str) -> Option<&'static emojis::Emoji> {
     emojis::get(text).filter(|emoji| offered(emoji))
 }
 
+static PREFER_BUNDLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// iPhone-style emoji: ask the bundled Noto Color Emoji first (and only),
+/// instead of the platform font. Call before the first emoji is drawn;
+/// changing it needs a restart.
+pub fn prefer_bundled(prefer: bool) {
+    PREFER_BUNDLED.store(prefer, std::sync::atomic::Ordering::Relaxed);
+}
+
+static CUSTOM_FONT: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+
+/// A colour emoji font of the person's own (for example an Apple Color
+/// Emoji file they supply themselves; WAThunder never bundles or ships
+/// one). Loaded from `emoji-font.ttf` beside settings.json when the
+/// iPhone-style toggle is on; it replaces the bundled Noto set. Call
+/// before the first emoji is drawn; changing it needs a restart.
+pub fn custom_font(bytes: Vec<u8>) {
+    let _ = CUSTOM_FONT.set(Box::leak(bytes.into_boxed_slice()));
+}
+
 fn setup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         fastframe_emoji::EmojiSetup::default()
-            .bundled(BUNDLED)
+            .system(!PREFER_BUNDLED.load(std::sync::atomic::Ordering::Relaxed))
+            .bundled(CUSTOM_FONT.get().copied().unwrap_or(BUNDLED))
             .synchronous(cfg!(any(test, feature = "demo")))
             .install();
     });

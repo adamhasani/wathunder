@@ -356,6 +356,15 @@ fn run() -> eframe::Result<()> {
     {
         log::warn!("could not save the notification sounds' copies: {error}");
     }
+    zapfast::emoji::prefer_bundled(settings.iphone_emoji);
+    if settings.iphone_emoji {
+        // The person's own emoji font, if they put one beside settings.json
+        // (emoji-font.ttf). Never bundled or shipped by WAThunder.
+        let custom = dirs.settings_file().with_file_name("emoji-font.ttf");
+        if let Ok(bytes) = std::fs::read(&custom) {
+            zapfast::emoji::custom_font(bytes);
+        }
+    }
     zapfast::util::prepare_phone_formats();
     // The drawn title bar (Windows and Linux): GNOME's button layout and
     // icons, read once, and the choice every window is made with.

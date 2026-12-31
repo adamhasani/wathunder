@@ -3697,7 +3697,7 @@ impl Worker {
     }
 
     fn backfill(&mut self) {
-        const VERSION: &str = "5";
+        const VERSION: &str = "6";
         if self.archive.meta("derived").ok().flatten().as_deref() == Some(VERSION) {
             return;
         }
@@ -3725,8 +3725,15 @@ impl Worker {
                 continue;
             }
             // Live edits do not replace the original raw protobuf. Its body and
-            // mention context are stale, regardless of the content kind.
-            if existing.edited {
+            // mention context are stale, regardless of the content kind. The
+            // one exception: an edited bot reply still filed as an
+            // unsupported placeholder, whose raw rich response now reads as
+            // text (Muse streaming replies are edits, and the placeholder
+            // is all an older parser made of them).
+            if existing.edited
+                && !(matches!(existing.content, Content::Unsupported { .. })
+                    && matches!(content, Content::Text { .. }))
+            {
                 continue;
             }
             content.keep_local_paths(&existing.content);
@@ -8027,6 +8034,13 @@ impl Worker {
         }
         for mut chat in parsed.chats {
             let id = self.canonical_str(&chat.id);
+            if id == "status@broadcast" {
+                // The INITIAL_STATUS_V3 chunk carries the current status
+                // feed as this conversation; file it, do not drop it with
+                // the broadcast lists.
+                self.file_history_statuses(chat.messages);
+                continue;
+            }
             if id.ends_with("@broadcast") {
                 continue;
             }
@@ -10975,6 +10989,19 @@ impl Worker {
                 }
                 self.drop_unfollowed_empty_channels(&names);
                 for (chat, name) in names {
+                    // A followed channel history sync never carried still
+                    // belongs in the list; naming only known chats hid it.
+                    if self.archive.chat(&chat).ok().flatten().is_none() {
+                        let title = if name.trim().is_empty() {
+                            fallback_name(&chat)
+                        } else {
+                            name.clone()
+                        };
+                        if self.archive.ensure_chat(&chat, &title).is_ok() {
+                            self.emit_chat(&chat);
+                        }
+                        continue;
+                    }
                     if name.trim().is_empty() {
                         continue;
                     }
@@ -15459,7 +15486,7 @@ async fn send_outgoing(
     chat: ChatId,
     jid: Jid,
     id: String,
-    message: wa::Message,
+    mut message: wa::Message,
     ephemeral_expiration: Option<u32>,
     done: Option<oneshot::Sender<()>>,
 ) {
@@ -15503,6 +15530,13 @@ async fn send_outgoing(
         }
         let message_id = whatsapp_rust::MessageId::new(&id).map_err(|error| error.to_string())?;
         let mut options = SendOptions::default().with_message_id(message_id);
+        if jid.is_bot() {
+            // A native bot (Meta AI, Muse) only answers a direct chat that
+            // carries its messageSecret, persona and `<bot>` stanza node;
+            // a plain DM stanza is accepted and silently never answered.
+            let node = bot_replies::prepare_direct_bot(&mut message, &jid);
+            options = options.with_extra_stanza_nodes(vec![node]);
+        }
         if let Some(expiration) = ephemeral_expiration {
             options = options.with_ephemeral_expiration(expiration);
         }

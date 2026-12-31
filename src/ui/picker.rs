@@ -1357,9 +1357,9 @@ struct StickerChoices {
 /// page for adding stickers.
 fn shelf_entries(packs: &[StickerPack]) -> Vec<StickerShelf> {
     let mut shelves = vec![
-        StickerShelf::All,
-        StickerShelf::Recent,
         StickerShelf::Favorites,
+        StickerShelf::Recent,
+        StickerShelf::All,
         StickerShelf::Received,
     ];
     shelves.extend(
@@ -2257,14 +2257,14 @@ mod pack_tests {
     }
 
     #[test]
-    fn the_strip_holds_all_recent_favorites_received_every_pack_then_add() {
+    fn the_strip_holds_favorites_recent_all_received_every_pack_then_add() {
         let packs = vec![pack("Bom dia", true), pack("Frogs", false)];
         assert_eq!(
             shelf_entries(&packs),
             vec![
-                StickerShelf::All,
-                StickerShelf::Recent,
                 StickerShelf::Favorites,
+                StickerShelf::Recent,
+                StickerShelf::All,
                 StickerShelf::Received,
                 StickerShelf::Pack(PathBuf::from("/packs/Bom dia")),
                 StickerShelf::Pack(PathBuf::from("/packs/Frogs")),

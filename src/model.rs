@@ -2684,10 +2684,11 @@ pub enum SidebarDisplayMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum StickerShelf {
     /// Everything the picker knows: recent, favorites, received, and packs.
-    #[default]
     All,
     /// Stickers we sent, and the phone's recent list.
     Recent,
+    /// The phone's favorites; the picker opens here.
+    #[default]
     Favorites,
     /// Stickers others sent us, newest first.
     Received,

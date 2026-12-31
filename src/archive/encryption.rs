@@ -9,6 +9,11 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const HEADER: &[u8; 16] = b"SQLite format 3\0";
+/// Keyring service name. The archive key of an installation created before
+/// the WAThunder rename lives under the legacy service name with the same
+/// identity; it is read as a fallback and copied over, never orphaned.
+const SERVICE: &str = "rocks.zapfast.WAThunder";
+const LEGACY_SERVICE: &str = "rocks.zapfast.ZapFast";
 
 fn plaintext(path: &Path) -> Result<bool> {
     let mut file = match fs::File::open(path) {
@@ -33,18 +38,30 @@ pub(super) fn key_for(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
         && !plaintext(path)?
     {
         let entry = store
-            .build("rocks.zapfast.WAThunder", &identity_for(&folder)?, None)
+            .build(SERVICE, &identity_for(&folder)?, None)
             .map_err(keyring_error)
             .context("The OS keyring could not open WAThunder's archive key")?;
         if let Some(key) = existing_redirected_key(path, &entry)? {
             return Ok(key);
         }
+        let legacy = store
+            .build(LEGACY_SERVICE, &identity_for(&folder)?, None)
+            .map_err(keyring_error)
+            .context("The OS keyring could not open WAThunder's archive key")?;
+        if let Some(key) = existing_redirected_key(path, &legacy)? {
+            return Ok(key);
+        }
     }
+    let identity = identity_for(parent)?;
     let entry = store
-        .build("rocks.zapfast.WAThunder", &identity_for(parent)?, None)
+        .build(SERVICE, &identity, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open WAThunder's archive key")?;
-    key_from_entry(path, &entry)
+    let legacy = store
+        .build(LEGACY_SERVICE, &identity, None)
+        .map_err(keyring_error)
+        .context("The OS keyring could not open WAThunder's archive key")?;
+    key_from_entries(path, &entry, Some(&legacy))
 }
 
 /// A packaged Windows launcher can see a merged directory but open the
@@ -158,10 +175,18 @@ fn copy_archive_key_in(
         return Ok(());
     }
     let old_entry = store
-        .build("rocks.zapfast.WAThunder", &identity_for(old_parent)?, None)
+        .build(SERVICE, &identity_for(old_parent)?, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open WAThunder's archive key")?;
-    let key = match old_entry.get_secret() {
+    let legacy_entry = store
+        .build(LEGACY_SERVICE, &identity_for(old_parent)?, None)
+        .map_err(keyring_error)
+        .context("The OS keyring could not open WAThunder's archive key")?;
+    let old_secret = match old_entry.get_secret() {
+        Err(keyring_core::Error::NoEntry) => legacy_entry.get_secret(),
+        other => other,
+    };
+    let key = match old_secret {
         Ok(secret) => {
             ensure!(
                 secret.len() == 32,
@@ -183,7 +208,7 @@ fn copy_archive_key_in(
         }
     };
     let new_entry = store
-        .build("rocks.zapfast.WAThunder", &identity_for(new_parent)?, None)
+        .build(SERVICE, &identity_for(new_parent)?, None)
         .map_err(keyring_error)
         .context("The OS keyring could not open WAThunder's archive key")?;
     new_entry
@@ -207,13 +232,15 @@ fn copy_archive_key_in(
 /// Deletes the keyring entry of an archive folder that is gone for good,
 /// such as a removed account's. Never call it while the archive exists.
 pub fn forget_archive_key(identity: &str) -> Result<()> {
-    let entry = platform_store()?
-        .build("rocks.zapfast.WAThunder", identity, None)
-        .map_err(keyring_error)?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keyring_error(error)),
+    let store = platform_store()?;
+    for service in [SERVICE, LEGACY_SERVICE] {
+        let entry = store.build(service, identity, None).map_err(keyring_error)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(error) => return Err(keyring_error(error)),
+        }
     }
+    Ok(())
 }
 
 /// The keyring identity of the archive at `path`, while its folder exists.
@@ -254,6 +281,18 @@ fn platform_store() -> Result<std::sync::Arc<dyn CredentialStoreApi>> {
 }
 
 fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<[u8; 32]>> {
+    key_from_entries(path, entry, None)
+}
+
+/// The archive key from the current entry, migrating it from the legacy
+/// (pre-rename) entry when the current one has none. An encrypted archive
+/// whose key exists under the legacy service name must open, never prompt
+/// to start over.
+fn key_from_entries(
+    path: &Path,
+    entry: &keyring_core::Entry,
+    legacy: Option<&keyring_core::Entry>,
+) -> Result<Zeroizing<[u8; 32]>> {
     match entry.get_secret() {
         Ok(secret) => {
             let secret = Zeroizing::new(secret);
@@ -262,6 +301,11 @@ fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<
             // archive remains at this path, never while protecting an archive.
             if secret.len() != 32 && !path.try_exists()? {
                 return create_key(entry);
+            }
+            if secret.len() != 32
+                && let Some(key) = legacy_key(path, entry, legacy)?
+            {
+                return Ok(key);
             }
             ensure!(
                 secret.len() == 32,
@@ -272,6 +316,9 @@ fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<
             Ok(key)
         }
         Err(keyring_core::Error::NoEntry) => {
+            if let Some(key) = legacy_key(path, entry, legacy)? {
+                return Ok(key);
+            }
             ensure!(
                 plaintext(path)?,
                 "The archive is encrypted but its OS keyring key is missing. Restore the original keyring; the archive has not been changed"
@@ -282,6 +329,53 @@ fn key_from_entry(path: &Path, entry: &keyring_core::Entry) -> Result<Zeroizing<
             Err(keyring_error(error)).context("Unlock your OS keyring and restart WAThunder")
         }
     }
+}
+
+/// Copies the archive key from the legacy entry into the current one and
+/// returns it, when the legacy entry holds a valid key for an existing
+/// encrypted archive. `None` when there is nothing to migrate.
+fn legacy_key(
+    path: &Path,
+    entry: &keyring_core::Entry,
+    legacy: Option<&keyring_core::Entry>,
+) -> Result<Option<Zeroizing<[u8; 32]>>> {
+    let Some(legacy) = legacy else {
+        return Ok(None);
+    };
+    if plaintext(path)? {
+        return Ok(None);
+    }
+    let secret = match legacy.get_secret() {
+        Ok(secret) => Zeroizing::new(secret),
+        Err(keyring_core::Error::NoEntry) => return Ok(None),
+        Err(error) => {
+            return Err(keyring_error(error)).context("Unlock your OS keyring and restart WAThunder");
+        }
+    };
+    ensure!(
+        secret.len() == 32,
+        "The archive key in the OS keyring is invalid"
+    );
+    let mut key = Zeroizing::new([0; 32]);
+    key.copy_from_slice(&secret);
+    // Verify before copying: only migrate a key that opens this archive.
+    read_only(path, &key)
+        .context("The archive could not be unlocked with its OS keyring key")?;
+    entry
+        .set_secret(key.as_ref())
+        .map_err(keyring_error)
+        .context("Could not save the archive key in the OS keyring")?;
+    let saved = Zeroizing::new(
+        entry
+            .get_secret()
+            .map_err(keyring_error)
+            .context("Could not verify the migrated archive key")?,
+    );
+    ensure!(
+        saved.as_slice() == key.as_ref(),
+        "The OS keyring did not retain the migrated archive key"
+    );
+    Ok(Some(key))
 }
 
 /// How the Windows store names `ERROR_NOT_ENOUGH_MEMORY`, which `CredWriteW`
@@ -577,6 +671,41 @@ mod tests {
                 .contains("Unlock")
         );
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+
+    #[test]
+    fn legacy_service_key_migrates_instead_of_prompting_start_over() {
+        let directory = directory();
+        let path = directory.path().join("archive.db");
+        let store = keyring_core::mock::Store::new().unwrap();
+        let legacy = store.build(LEGACY_SERVICE, "archive", None).unwrap();
+        let entry = store.build(SERVICE, "archive", None).unwrap();
+        // Archive created before the rename: key only under the legacy name.
+        let original = key_from_entry(&path, &legacy).unwrap();
+        open(&path, &original)
+            .unwrap()
+            .execute_batch("CREATE TABLE example(value TEXT);")
+            .unwrap();
+        assert!(matches!(
+            entry.get_secret(),
+            Err(keyring_core::Error::NoEntry)
+        ));
+        let key = key_from_entries(&path, &entry, Some(&legacy)).unwrap();
+        assert_eq!(*key, *original);
+        // Copied to the current entry; legacy entry left untouched.
+        assert_eq!(entry.get_secret().unwrap(), original.as_slice());
+        assert_eq!(legacy.get_secret().unwrap(), original.as_slice());
+        assert!(open(&path, &key).is_ok());
+        // A wrong legacy key never replaces or unlocks anything.
+        let other = directory.path().join("other.db");
+        open(&other, &[3; 32]).unwrap();
+        let empty = store.build(SERVICE, "other", None).unwrap();
+        assert!(key_from_entries(&other, &empty, Some(&legacy)).is_err());
+        assert!(matches!(
+            empty.get_secret(),
+            Err(keyring_core::Error::NoEntry)
+        ));
     }
 
     /// Stands in for the Windows store's private error type, whose text for

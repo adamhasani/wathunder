@@ -710,6 +710,18 @@ pub enum Command {
     SaveStatus {
         id: String,
     },
+    /// Replies to a status: a DM to its poster quoting the status.
+    ReplyStatus {
+        id: String,
+        sender: String,
+        text: String,
+    },
+    /// Reacts to a status with an emoji.
+    ReactStatus {
+        id: String,
+        sender: String,
+        emoji: String,
+    },
     /// Internal: a status we posted went out, under `session`.
     StatusPosted {
         session: u64,

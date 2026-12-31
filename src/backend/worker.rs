@@ -6332,6 +6332,25 @@ impl Worker {
             _ => return,
         };
         let at = receipt.timestamp.as_secs();
+        // A read receipt on status@broadcast from someone else: they viewed
+        // our status. Record them for the viewers list.
+        if receipt.source.chat.is_status_broadcast()
+            && !receipt.source.is_from_me
+            && matches!(receipt.r#type, ReceiptType::Read | ReceiptType::Played)
+        {
+            let viewer = self.canonical(&receipt.source.sender);
+            let mut changed = false;
+            for id in &receipt.message_ids {
+                changed |= self
+                    .archive
+                    .record_status_viewer(id, &viewer, at)
+                    .unwrap_or(false);
+            }
+            if changed {
+                self.emit_statuses();
+            }
+            return;
+        }
         // A receipt for an edit is about the message that was edited.
         let mut message_ids: Vec<String> = Vec::with_capacity(receipt.message_ids.len());
         for id in &receipt.message_ids {
@@ -9110,6 +9129,8 @@ impl Worker {
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::SaveStatus { id } => self.save_status(id),
+            Command::ReplyStatus { id, sender, text } => self.reply_status(id, sender, text),
+            Command::ReactStatus { id, sender, emoji } => self.react_status(id, sender, emoji),
             Command::StatusPosted {
                 session,
                 attempt,

@@ -9897,6 +9897,12 @@ impl App {
             Action::SaveStatus { id } => {
                 self.backend.send(Command::SaveStatus { id });
             }
+            Action::ReplyStatus { id, sender, text } => {
+                self.backend.send(Command::ReplyStatus { id, sender, text });
+            }
+            Action::ReactStatus { id, sender, emoji } => {
+                self.backend.send(Command::ReactStatus { id, sender, emoji });
+            }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
                 // hidden account, a hidden or unfocused window, or behind the
@@ -35308,6 +35314,7 @@ mod name_tests {
             background: None,
             viewed: false,
             download_failed: false,
+        viewers: Vec::new(),
         }];
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
         let shown = || Action::MarkStatusViewed {
@@ -35361,6 +35368,7 @@ mod name_tests {
             background: None,
             viewed: true,
             download_failed: false,
+        viewers: Vec::new(),
         }
     }
 

@@ -208,6 +208,12 @@ CREATE TABLE IF NOT EXISTS statuses (
     download_failed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS statuses_by_sender_time ON statuses (sender, timestamp);
+CREATE TABLE IF NOT EXISTS status_viewers (
+    status_id TEXT NOT NULL,
+    viewer TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (status_id, viewer)
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -3892,7 +3898,30 @@ impl Archive {
 
     /// Every status update in the archive, newest first.
     pub fn statuses(&self) -> Result<Vec<StatusUpdate>> {
-        self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")
+        let mut statuses = self.query_statuses("SELECT id, sender, sender_name, timestamp, from_me, content, background, viewed, download_failed FROM statuses ORDER BY timestamp DESC")?;
+        for status in &mut statuses {
+            if status.from_me {
+                status.viewers = self.status_viewers(&status.id).unwrap_or_default();
+            }
+        }
+        Ok(statuses)
+    }
+
+    /// Records a read receipt for our own status: `viewer` saw it at `at`.
+    pub fn record_status_viewer(&self, id: &str, viewer: &str, at: i64) -> Result<bool> {
+        Ok(self.connection.execute(
+            "INSERT INTO status_viewers (status_id, viewer, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(status_id, viewer) DO UPDATE SET at = MAX(at, excluded.at)",
+            params![id, viewer, at],
+        )? > 0)
+    }
+
+    pub fn status_viewers(&self, id: &str) -> Result<Vec<(String, i64)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT viewer, at FROM status_viewers WHERE status_id = ?1 ORDER BY at DESC",
+        )?;
+        let rows = statement.query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
     }
 
     /// One status update by id.
@@ -4126,6 +4155,7 @@ fn status_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StatusUpdate> {
         background: row.get::<_, Option<i64>>(6)?.map(|value| value as u32),
         viewed: row.get::<_, i64>(7)? != 0,
         download_failed: row.get::<_, i64>(8)? != 0,
+        viewers: Vec::new(),
     })
 }
 
@@ -8221,6 +8251,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+        viewers: Vec::new(),
         };
         archive.put_status(&status).expect("stored");
         archive.mark_status_viewed("status-1").expect("viewed");
@@ -8278,6 +8309,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+        viewers: Vec::new(),
         };
         archive.put_status(&status).expect("stored");
         let clip = std::path::Path::new("/cache/status-video.mp4");
@@ -8314,6 +8346,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+            viewers: Vec::new(),
             })
             .expect("stored");
         archive.clear().expect("cleared");
@@ -8336,6 +8369,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
+            viewers: Vec::new(),
             })
             .expect("stored");
         archive.put_lid("42", "15550000001").expect("mapped");

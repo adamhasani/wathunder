@@ -529,7 +529,12 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     body(&palette, ui, |ui| {
         progress(ui, &palette, group.statuses.len(), index);
         ui.add_space(GAP);
-        let (card, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let footer = 86.0;
+        let room = ui.available_size();
+        let (card, _) = ui.allocate_exact_size(
+            vec2(room.x, (room.y - footer).max(120.0)),
+            Sense::hover(),
+        );
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
         post(app, ui, card, &status, &mut actions);
@@ -587,6 +592,71 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             actions.push(Action::SaveStatus {
                 id: status.id.clone(),
             });
+        }
+        ui.add_space(GAP);
+        if status.from_me {
+            // Who viewed our post, from read receipts.
+            let viewers = &status.viewers;
+            widgets::rich_text(
+                ui,
+                &format!(
+                    "{} {}",
+                    viewers.len(),
+                    gettext(locale, "viewed your status").as_ref()
+                ),
+                theme::semibold(13.0),
+                palette.text,
+            );
+            let names: Vec<String> = viewers
+                .iter()
+                .take(12)
+                .map(|(viewer, _)| {
+                    app.display_name(viewer)
+                })
+                .collect();
+            if !names.is_empty() {
+                widgets::rich_text(
+                    ui,
+                    &names.join(", "),
+                    theme::regular(12.5),
+                    palette.secondary,
+                );
+            }
+        } else {
+            ui.horizontal(|ui| {
+                for emoji in ["\u{2764}\u{fe0f}", "\u{1f602}", "\u{1f62e}", "\u{1f622}", "\u{1f64f}"] {
+                    if ui.button(emoji).clicked() {
+                        actions.push(Action::ReactStatus {
+                            id: status.id.clone(),
+                            sender: group.sender.clone(),
+                            emoji: emoji.to_owned(),
+                        });
+                    }
+                }
+            });
+            let draft_id = egui::Id::new(("status-reply", &status.id));
+            let mut draft: String = ui
+                .ctx()
+                .data(|data| data.get_temp(draft_id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text(gettext(locale, "Reply to status").as_ref())
+                        .desired_width((ui.available_width() - 90.0).max(80.0)),
+                );
+                let send = ui.button(gettext(locale, "Send").as_ref()).clicked()
+                    || (field.lost_focus()
+                        && ui.input(|input| input.key_pressed(Key::Enter)));
+                if send && !draft.trim().is_empty() {
+                    actions.push(Action::ReplyStatus {
+                        id: status.id.clone(),
+                        sender: group.sender.clone(),
+                        text: draft.trim().to_owned(),
+                    });
+                    draft.clear();
+                }
+            });
+            ui.ctx().data_mut(|data| data.insert_temp(draft_id, draft));
         }
     });
     // Arrow keys step through the run while no field holds the keyboard.
@@ -1224,6 +1294,7 @@ mod tests {
             background: None,
             viewed,
             download_failed: false,
+        viewers: Vec::new(),
         }
     }
 

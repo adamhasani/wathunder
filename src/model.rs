@@ -2626,6 +2626,9 @@ pub struct StatusUpdate {
     /// a retry while the post is live.
     #[serde(default)]
     pub download_failed: bool,
+    /// Who viewed our own post, from read receipts: (viewer id, unix secs).
+    #[serde(default)]
+    pub viewers: Vec<(ChatId, i64)>,
 }
 
 impl StatusUpdate {
@@ -3994,6 +3997,16 @@ pub enum Action {
     /// downloaded yet is fetched first, then saved.
     SaveStatus {
         id: String,
+    },
+    ReplyStatus {
+        id: String,
+        sender: ChatId,
+        text: String,
+    },
+    ReactStatus {
+        id: String,
+        sender: ChatId,
+        emoji: String,
     },
     /// Places a call the reader agreed may skip the proxy.
     CallWithoutProxy {

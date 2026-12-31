@@ -228,6 +228,7 @@ impl Worker {
                 background,
                 viewed: from_me || message.status == Delivery::Read,
                 download_failed: false,
+            viewers: Vec::new(),
             };
             if self.archive.put_status(&status).is_err() {
                 continue;
@@ -308,6 +309,7 @@ impl Worker {
             background,
             viewed: from_me || seen_elsewhere,
             download_failed: false,
+        viewers: Vec::new(),
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store a status update: {error}");
@@ -789,6 +791,7 @@ impl Worker {
             background,
             viewed: true,
             download_failed: false,
+        viewers: Vec::new(),
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store our status update: {error}");
@@ -833,6 +836,106 @@ impl Worker {
         if changed {
             self.emit_statuses();
         }
+    }
+
+    /// Replies to a status: a DM to its poster quoting the status, as the
+    /// phone does (context names status@broadcast as the quoted chat).
+    pub(super) fn reply_status(&mut self, id: String, sender: String, text: String) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let (Some(client), Some(jid)) = (self.connected_client(), Self::jid_of(&sender)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let status = self.archive.status(&id).ok().flatten();
+        let quoted_proto = self
+            .archive
+            .status_raw(&id)
+            .ok()
+            .flatten()
+            .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
+            .unwrap_or_else(|| {
+                wa::Message::text(
+                    status
+                        .as_ref()
+                        .map(|status| status.content.summary())
+                        .unwrap_or_default(),
+                )
+            });
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some(id.clone());
+        context.participant = Some(sender.clone());
+        context.remote_jid = Some(STATUS_CHAT.to_owned());
+        context.quoted_message = MessageField::some(quoted_proto);
+        let message = wa::Message::text_with_context(text.clone(), context);
+        let message_id = client.generate_message_id().into_string();
+        let row = Message {
+            id: message_id.clone(),
+            chat: sender.clone(),
+            sender: self.me(),
+            sender_name: None,
+            from_me: true,
+            timestamp: crate::util::now(),
+            content: Content::text(text),
+            status: Delivery::Pending,
+            delivered_at: None,
+            read_at: None,
+            quoted: Some(Quoted {
+                chat: Some(STATUS_CHAT.to_owned()),
+                id,
+                sender: sender.clone(),
+                sender_name: status.as_ref().and_then(|status| status.sender_name.clone()),
+                summary: status
+                    .as_ref()
+                    .map(|status| status.content.summary())
+                    .unwrap_or_default(),
+                labelled: None,
+                mentions: Vec::new(),
+            }),
+            reactions: Vec::new(),
+            history_order: None,
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            revoked_by_sender: false,
+            thumbnail: None,
+        };
+        self.store_message(row, Some(message.encode_to_vec()), None);
+        tokio::spawn(send_outgoing(
+            client,
+            self.commands.clone(),
+            sender,
+            jid,
+            message_id,
+            message,
+            None,
+            None,
+        ));
+    }
+
+    /// Reacts to a status with an emoji: a reaction DM to its poster whose
+    /// key names status@broadcast, as the phone sends it.
+    pub(super) fn react_status(&mut self, id: String, sender: String, emoji: String) {
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&sender)) else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            return;
+        };
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some(STATUS_CHAT.to_owned());
+        key.from_me = Some(false);
+        key.id = Some(id);
+        key.participant = Some(sender);
+        tokio::spawn(async move {
+            if let Err(error) = client.send_reaction_raw(jid, key, &emoji).await {
+                log::warn!("could not react to a status: {error}");
+            }
+        });
     }
 
     /// Picks a picture for a status post with the desktop picker.
@@ -921,6 +1024,7 @@ mod tests {
             background: None,
             viewed: false,
             download_failed: false,
+        viewers: Vec::new(),
         };
         // Filed without its protobuf, so there is nothing to download from.
         worker.archive.put_status(&status).expect("stored");

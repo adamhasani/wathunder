@@ -99,6 +99,10 @@ jobs:
         # VC redistributable. --target keeps this flag off host proc macros.
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+          # whisper.cpp's ggml must not probe the build machine's CPU:
+          # the aarch64 runner's -march breaks its older gcc, and a
+          # native-tuned binary would not run on other machines anyway.
+          GGML_NATIVE: "OFF"
       - name: Check Windows runtime dependencies
         if: runner.os == 'Windows'
         shell: pwsh

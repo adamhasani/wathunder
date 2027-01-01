@@ -798,6 +798,17 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
 /// The round buttons on a card's edges that step through a run.
 const ARROW: f32 = 36.0;
 
+/// The largest rect of `image`'s aspect ratio that fits inside `card`,
+/// centred on it: a portrait post fills the card's height, a landscape
+/// one its width, and neither is stretched or cropped.
+fn contain_rect(image: Vec2, card: Rect) -> Rect {
+    if image.x <= 0.0 || image.y <= 0.0 || card.width() <= 0.0 || card.height() <= 0.0 {
+        return card;
+    }
+    let scale = (card.width() / image.x).min(card.height() / image.y);
+    Rect::from_center_size(card.center(), image * scale)
+}
+
 /// One post on its card filling `card`: text on its background, a picture
 /// or video with its caption, or what WhatsApp sent that this page does not
 /// show.
@@ -850,26 +861,40 @@ fn post(
                 });
         }
         Content::Image { caption, media, .. } => {
-            // Full-bleed like the phone: the picture covers the whole card
-            // (cropped, never stretched or shrunk into the middle), and the
-            // caption rides over its foot.
+            // Like the phone: the whole picture at its own aspect ratio,
+            // as tall (or wide) as the card, over a dimmed cover-cropped
+            // copy of itself filling the rest. Never stretched: egui's
+            // widget sizing fits the *whole* texture inside the requested
+            // size and ignores the uv crop, so a cover uv handed to
+            // `ui.put` was squeezed into the contained rect (gepeng).
+            // `paint_at` paints exactly the rect given, so both layers
+            // keep their aspect.
             ui.painter().rect_filled(card, radius, Color32::BLACK);
             let path = media.path.as_deref().filter(|path| path.is_file());
             match path {
                 Some(path) => {
-                    let mut image = widgets::file_image(ui, path)
-                        .fit_to_exact_size(card.size())
-                        .corner_radius(CARD_RADIUS);
-                    if let (Some(width), Some(height)) = (media.width, media.height)
-                        && width > 0
-                        && height > 0
-                    {
-                        image = image.uv(crate::wallpaper::cover_uv(
-                            vec2(width as f32, height as f32),
-                            card.size(),
-                        ));
+                    let image = widgets::file_image(ui, path);
+                    match image.load_for_size(ui.ctx(), card.size()) {
+                        Ok(egui::load::TexturePoll::Ready { texture }) => {
+                            let size = texture.size;
+                            image
+                                .clone()
+                                .uv(crate::wallpaper::cover_uv(size, card.size()))
+                                .corner_radius(CARD_RADIUS)
+                                .tint(Color32::from_gray(90))
+                                .paint_at(ui, card);
+                            ui.painter()
+                                .rect_filled(card, radius, Color32::from_black_alpha(110));
+                            let fitted = contain_rect(size, card);
+                            image
+                                .corner_radius(if fitted == card { CARD_RADIUS } else { 0 })
+                                .paint_at(ui, fitted);
+                        }
+                        _ => {
+                            let disc = Rect::from_center_size(card.center(), Vec2::splat(64.0));
+                            theme::paint_spinner(ui, disc, 28.0, palette.text);
+                        }
                     }
-                    ui.put(card, image);
                 }
                 None => missing(
                     ui,
@@ -1094,10 +1119,25 @@ fn clip(
     let frame = playing.as_ref().and_then(|playing| playing.frame.clone());
     match &frame {
         Some(frame) => {
+            // As the picture post: the whole clip at its own aspect over
+            // a dimmed cover-cropped copy of itself, never stretched and
+            // never cropped away.
+            let size = frame.resolution_vec2();
             ui.painter().image(
                 frame.id(),
                 area,
-                crate::wallpaper::cover_uv(frame.resolution_vec2(), area.size()),
+                crate::wallpaper::cover_uv(size, area.size()),
+                Color32::from_gray(90),
+            );
+            ui.painter().rect_filled(
+                area,
+                egui::CornerRadius::same(CARD_RADIUS),
+                Color32::from_black_alpha(110),
+            );
+            ui.painter().image(
+                frame.id(),
+                contain_rect(size, area),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
         }
@@ -1823,6 +1863,30 @@ mod tests {
             audience_label(Locale::English, Some(&draft)),
             "Close friends (1)"
         );
+    }
+
+    #[test]
+    fn contain_rect_keeps_the_posts_aspect_and_fills_one_side() {
+        use super::contain_rect;
+        use egui::{Rect, Vec2, pos2, vec2};
+        // A portrait status (9:16) in a landscape card: full height,
+        // centred, aspect untouched — the gepeng regression was this
+        // rect receiving a cover-cropped slice instead of the picture.
+        let card = Rect::from_min_size(pos2(10.0, 20.0), vec2(770.0, 480.0));
+        let fitted = contain_rect(vec2(720.0, 1280.0), card);
+        assert!((fitted.height() - card.height()).abs() < 1e-4);
+        assert!((fitted.width() / fitted.height() - 720.0 / 1280.0).abs() < 1e-6);
+        assert!((fitted.center() - card.center()).length() < 1e-4);
+        assert!(card.contains_rect(fitted));
+
+        // A landscape post fills the width instead.
+        let fitted = contain_rect(vec2(1920.0, 1080.0), card);
+        assert!((fitted.width() - card.width()).abs() < 1e-4);
+        assert!((fitted.width() / fitted.height() - 1920.0 / 1080.0).abs() < 1e-6);
+        assert!(card.contains_rect(fitted));
+
+        // Unknown size falls back to the card rather than collapsing.
+        assert_eq!(contain_rect(Vec2::ZERO, card), card);
     }
 
     #[test]

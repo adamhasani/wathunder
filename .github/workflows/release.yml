@@ -104,8 +104,8 @@ jobs:
           # native-tuned binary would not run on other machines anyway.
           GGML_NATIVE: "OFF"
           # ggml refuses MSVC on ARM Windows and asks for clang.
-          CMAKE_C_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || '' }}
-          CMAKE_CXX_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || '' }}
+          CMAKE_C_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || (runner.os == 'Windows' && 'cl' || 'cc') }}
+          CMAKE_CXX_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || (runner.os == 'Windows' && 'cl' || 'c++') }}
       - name: Check Windows runtime dependencies
         if: runner.os == 'Windows'
         shell: pwsh

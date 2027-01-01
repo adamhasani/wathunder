@@ -870,6 +870,8 @@ pub enum Command {
         names: Vec<(String, String)>,
         /// Persona ids the profiles named, by bot chat.
         personas: Vec<(String, String)>,
+        /// About texts the profiles named, by bot chat.
+        abouts: Vec<(String, String)>,
         failed: bool,
     },
     /// Internal: Muse's name from its A/B prop, for its chat while unnamed;
@@ -1869,6 +1871,8 @@ pub enum Event {
     },
     /// The bot key status Settings shows changed.
     BotKeyStatus(BotKeyStatus),
+    /// A bot chat's about text, from its profile.
+    BotAbout { id: String, about: String },
     Avatar {
         id: String,
         full: bool,

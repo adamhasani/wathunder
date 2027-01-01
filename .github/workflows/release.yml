@@ -64,10 +64,9 @@ jobs:
             container: debian:12
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          # Cross-compiled from x64: the MSVC arm64 linker ships with the
-          # runner's Visual Studio.
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
+          # No ARM Windows build: whisper.cpp's ggml refuses MSVC on
+          # ARM ("MSVC is not supported for ARM, use clang"), and
+          # clang-cl still reads as MSVC to it.
     steps:
       # Before checkout and rustup: the bare image has no curl, git or
       # certificates. Steps run as root, without sudo.

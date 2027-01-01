@@ -60,6 +60,20 @@ pub enum Translation {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Percent-encodes a query value (reqwest's `query` feature is off).
+fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
 /// Longer messages are cut: the free endpoints refuse very long queries,
 /// and a bubble translation is for reading, not archiving.
 const MAX_CHARS: usize = 4000;
@@ -100,22 +114,18 @@ pub async fn translate(text: &str, target: &str) -> Option<Translated> {
 /// Google Translate's public endpoint, the one its own web page uses
 /// without a key. Answers `[[["words","original",…],…],…,"en",…]`.
 async fn google(client: &reqwest::Client, text: &str, target: &str) -> Option<Translated> {
-    let response = client
-        .get("https://translate.googleapis.com/translate_a/single")
-        .query(&[
-            ("client", "gtx"),
-            ("sl", "auto"),
-            ("tl", target),
-            ("dt", "t"),
-            ("q", text),
-        ])
-        .send()
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&q={}",
+        encode(target),
+        encode(text)
+    );
+    let response = client.get(url).send()
         .await
         .ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body: serde_json::Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
     parse_google(&body)
 }
 
@@ -143,17 +153,18 @@ fn parse_google(body: &serde_json::Value) -> Option<Translated> {
 /// Its memory is shared, so it is only the fallback.
 async fn mymemory(client: &reqwest::Client, text: &str, target: &str) -> Option<Translated> {
     // MyMemory wants a named source; autodetect is its spelling.
-    let pair = format!("autodetect|{target}");
-    let response = client
-        .get("https://api.mymemory.translated.net/get")
-        .query(&[("q", text), ("langpair", pair.as_str())])
-        .send()
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair=autodetect%7C{}",
+        encode(text),
+        encode(target)
+    );
+    let response = client.get(url).send()
         .await
         .ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body: serde_json::Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
     parse_mymemory(&body)
 }
 

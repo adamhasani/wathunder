@@ -225,7 +225,10 @@ name or description, in the interface language or in English.
   when you scroll to the top of a chat, click **Load older messages from your
   phone** above an empty or short one, or choose **Reload earlier messages**.
   A poll you can see whose earlier votes are missing also asks for history
-  with this off, but only once each time ZapFast runs.
+  with this off, but only once each time ZapFast runs. Channels are the
+  exception: their older posts come from WhatsApp's servers, not the phone,
+  so scrolling to the top of a channel pages further back through its posts
+  whatever this setting says, and no phone is woken for it.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,

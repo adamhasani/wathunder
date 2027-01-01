@@ -438,10 +438,38 @@ impl Conversation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Presence {
     pub online: bool,
     pub last_seen: Option<i64>,
+    /// When this answer arrived, so the duplicate answer under the
+    /// contact's other id form can be told from a later change.
+    pub at: Instant,
+}
+
+impl Presence {
+    /// Folds a fresh answer into the one already shown. Presence is
+    /// asked for under both id forms (phone number and privacy id) and
+    /// the server may answer both, one carrying the last seen and the
+    /// other an empty `unavailable`; last-wins left the header empty
+    /// whenever the empty answer landed second. The richer answer
+    /// wins: a last seen is never dropped for an empty one, and an
+    /// empty `unavailable` arriving with the previous answer does not
+    /// clear an online it merely duplicates. A later empty
+    /// `unavailable` is a real going-offline and is taken.
+    pub fn merged(self, online: bool, last_seen: Option<i64>, at: Instant) -> Self {
+        let duplicate = !online
+            && last_seen.is_none()
+            && at.saturating_duration_since(self.at) < Duration::from_secs(5);
+        Self {
+            online: if duplicate { self.online } else { online },
+            last_seen: match (self.last_seen, last_seen) {
+                (Some(kept), Some(fresh)) => Some(kept.max(fresh)),
+                (kept, fresh) => fresh.or(kept),
+            },
+            at: at.max(self.at),
+        }
+    }
 }
 
 /// Messages swept by dragging over them (#246): everything from the row
@@ -4926,10 +4954,24 @@ impl App {
 
     /// Moves typing state saved under a privacy id to the phone number once
     /// the mapping is learned, so the dots end with the next message instead
-    /// of waiting for `TYPING_TIMEOUT`.
+    /// of waiting for `TYPING_TIMEOUT`. Presence moves with it: an answer
+    /// filed under the privacy id before the mapping was known otherwise
+    /// stays there while the header looks under the number, and the last
+    /// seen reads as never answered.
     fn rekey_typing(&mut self, from: &str, to: &str) {
         if from == to {
             return;
+        }
+        if let Some(presence) = self.presence.remove(from) {
+            match self.presence.get(to) {
+                Some(kept) => {
+                    let merged = kept.merged(presence.online, presence.last_seen, presence.at);
+                    self.presence.insert(to.to_owned(), merged);
+                }
+                None => {
+                    self.presence.insert(to.to_owned(), presence);
+                }
+            }
         }
         // A direct chat is keyed by the id too.
         if let Some(typers) = self.typing.remove(from) {
@@ -5806,10 +5848,7 @@ impl App {
                 if self
                     .transcribe_waiting
                     .contains(&(message.chat.clone(), message.id.clone()))
-                    && let Some(path) = message
-                        .content
-                        .media()
-                        .and_then(|media| media.path.clone())
+                    && let Some(path) = message.content.media().and_then(|media| media.path.clone())
                 {
                     self.transcribe_waiting
                         .remove(&(message.chat.clone(), message.id.clone()));
@@ -5899,7 +5938,26 @@ impl App {
                 online,
                 last_seen,
             } => {
-                self.presence.insert(id, Presence { online, last_seen });
+                let at = Instant::now();
+                match self.presence.get(&id) {
+                    Some(kept) => {
+                        let merged = kept.merged(online, last_seen, at);
+                        self.presence.insert(id, merged);
+                    }
+                    None => {
+                        self.presence.insert(
+                            id,
+                            Presence {
+                                online,
+                                last_seen,
+                                at,
+                            },
+                        );
+                    }
+                }
+            }
+            Event::BotAbout { id, about } => {
+                self.bot_about.insert(id, about);
             }
             Event::BotKeyStatus(status) => {
                 self.bot_key_status = status;
@@ -8165,7 +8223,9 @@ impl App {
         // Every request wakes the phone, and an iPhone shows a "Finished
         // syncing" notification for each one. Without Fetch older history,
         // only the reader asks: opening an empty or short chat does not (#842).
-        if !explicit && !account.settings.history_prefetch {
+        // A channel's older posts come from the server and wake no phone,
+        // so a short channel asks on its own either way.
+        if !explicit && !account.settings.history_prefetch && !chat.ends_with("@newsletter") {
             return false;
         }
         let Some(conversation) = account.conversations.get_mut(chat) else {
@@ -10218,11 +10278,15 @@ impl App {
                 }
                 conversation.fetching_phone = true;
                 conversation.phone_explicit = true;
+                // A channel's earlier posts come from the server, not the
+                // phone.
+                let channel = chat.ends_with("@newsletter");
                 self.backend.send(Command::ReloadHistory { chat, message });
-                self.toast(crate::i18n::gettext(
-                    self.locale,
-                    "Requesting earlier messages from your phone",
-                ));
+                self.toast(if channel {
+                    crate::i18n::gettext(self.locale, "Requesting earlier messages")
+                } else {
+                    crate::i18n::gettext(self.locale, "Requesting earlier messages from your phone")
+                });
             }
             Action::ToggleMotion { chat, message } => {
                 let playing = (chat, message);
@@ -16945,6 +17009,44 @@ mod tests {
         App::headless(AppDirs::under(&root), Settings::default()).0
     }
 
+    /// Presence is asked for under both id forms and both may answer:
+    /// the empty `unavailable` must not erase the last seen (or the
+    /// online) the other form just gave, while a later empty answer is
+    /// a real going-offline.
+    #[test]
+    fn a_duplicate_presence_answer_keeps_the_richer_one() {
+        let now = Instant::now();
+        let seen = Presence {
+            online: false,
+            last_seen: Some(1_700_000_000),
+            at: now,
+        };
+        let merged = seen.merged(false, None, now + Duration::from_millis(50));
+        assert_eq!(merged.last_seen, Some(1_700_000_000));
+        assert!(!merged.online);
+
+        let online = Presence {
+            online: true,
+            last_seen: None,
+            at: now,
+        };
+        assert!(
+            online
+                .merged(false, None, now + Duration::from_millis(50))
+                .online,
+            "the duplicate empty answer does not clear the online"
+        );
+        assert!(
+            !online
+                .merged(false, None, now + Duration::from_secs(60))
+                .online,
+            "a later empty answer is a real going-offline"
+        );
+        let offline = online.merged(false, Some(1_700_000_100), now + Duration::from_secs(1));
+        assert!(!offline.online);
+        assert_eq!(offline.last_seen, Some(1_700_000_100));
+    }
+
     #[test]
     fn typing_state_wakes_the_window_once_when_it_runs_out() {
         let mut app = app();
@@ -21314,6 +21416,16 @@ mod tests {
         assert_eq!(asked(), [false; 0], "opening an empty chat stays quiet");
         app.fetch_older(chat, true);
         assert_eq!(asked(), [true], "the reader's link still asks");
+
+        // A channel's older posts come from the server and wake no phone,
+        // so a short channel asks on its own with the setting off.
+        let channel = "120363000000000001@newsletter";
+        app.conversations
+            .entry(channel.into())
+            .or_default()
+            .complete = true;
+        app.fetch_older(channel, false);
+        assert_eq!(asked(), [false], "a short channel asks the server itself");
     }
 
     /// A chat with a single message has nothing older, and a phone often

@@ -119,9 +119,7 @@ async fn google(client: &reqwest::Client, text: &str, target: &str) -> Option<Tr
         encode(target),
         encode(text)
     );
-    let response = client.get(url).send()
-        .await
-        .ok()?;
+    let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -158,9 +156,7 @@ async fn mymemory(client: &reqwest::Client, text: &str, target: &str) -> Option<
         encode(text),
         encode(target)
     );
-    let response = client.get(url).send()
-        .await
-        .ok()?;
+    let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }

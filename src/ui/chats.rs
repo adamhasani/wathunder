@@ -15,6 +15,7 @@ use super::labels;
 use super::widgets;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    publish_blur_config(app, ui);
     search_keyboard(app, ui);
     let palette = app.palette;
     // A mirrored interface puts the list on the right.
@@ -48,6 +49,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 /// The chat list across the whole window, when the window is too narrow to
 /// hold it beside a conversation. Opening a chat replaces it.
 pub fn full_show(app: &mut App, ui: &mut egui::Ui) {
+    publish_blur_config(app, ui);
     search_keyboard(app, ui);
     let palette = app.palette;
     super::rail::show(app, ui, false);
@@ -1048,7 +1050,10 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
                 community: None,
                 muted: row.muted,
                 pinned: false,
-                blurred: app.settings.blur_chat_list && app.settings.blur_names && !response.hovered() && !row.open,
+                blurred: app.settings.blur_chat_list
+                    && app.settings.blur_names
+                    && !response.hovered()
+                    && !row.open,
                 blur_avatar: app.settings.blur_chat_list
                     && app.settings.blur_avatars
                     && !response.hovered(),
@@ -1089,7 +1094,21 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
             ((badge_right - left) * 0.4).max(0.0),
             1,
         );
-        account.paint(ui, pos2(left, line_y), palette.accent);
+        if app.settings.blur_chat_list
+            && app.settings.blur_names
+            && !response.hovered()
+            && !row.open
+        {
+            paint_blurred(
+                &account,
+                ui,
+                pos2(left, line_y),
+                palette.accent,
+                app.settings.blur_intensity,
+            );
+        } else {
+            account.paint(ui, pos2(left, line_y), palette.accent);
+        }
         let dot = widgets::line(ui, " · ", theme::regular(13.0), palette.dim, 40.0, 1);
         dot.paint(ui, pos2(left + account.size().x, line_y), palette.dim);
         let account_width = account.size().x + dot.size().x;
@@ -1101,11 +1120,30 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
             (badge_right - left - account_width).max(0.0),
             1,
         );
-        preview.paint(ui, pos2(left + account_width, line_y), preview_color);
+        if app.settings.blur_chat_list
+            && app.settings.blur_previews
+            && !response.hovered()
+            && !row.open
+        {
+            paint_blurred(
+                &preview,
+                ui,
+                pos2(left + account_width, line_y),
+                preview_color,
+                app.settings.blur_intensity,
+            );
+        } else {
+            preview.paint(ui, pos2(left + account_width, line_y), preview_color);
+        }
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .bidi_hover_text(&row.account_name)
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // The tooltip names the account, so it waits for the hover that
+    // reveals the row anyway; while censored it says nothing.
+    if app.settings.blur_chat_list && app.settings.blur_names && !row.open {
+        response
+    } else {
+        response.bidi_hover_text(&row.account_name)
+    }
 }
 
 /// The account's picture on the corner of a row's avatar.
@@ -2092,6 +2130,13 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             unread_announcement(locale, &title, chat),
         )
     });
+    // Decided before anything beside the preview is painted, so the
+    // sender, draft label, ticks and kind icon are never drawn under a
+    // translucent cover for glyphs to show through.
+    let censor_preview = app.settings.blur_chat_list
+        && app.settings.blur_previews
+        && !response.hovered()
+        && !selected;
     if ui.is_rect_visible(rect) {
         let picture = app.avatar(&chat.id);
         let community = super::communities::chat_badge(app, chat);
@@ -2123,7 +2168,10 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     .map(|(name, color)| (name.as_str(), *color)),
                 muted,
                 pinned: chat.pinned,
-                blurred: app.settings.blur_chat_list && app.settings.blur_names && !response.hovered() && !selected,
+                blurred: app.settings.blur_chat_list
+                    && app.settings.blur_names
+                    && !response.hovered()
+                    && !selected,
                 blur_avatar: app.settings.blur_chat_list
                     && app.settings.blur_avatars
                     && !response.hovered(),
@@ -2165,7 +2213,9 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 1,
             );
             let width = label.size().x;
-            label.paint(ui, pos2(x, line_y), palette.accent);
+            if !censor_preview {
+                label.paint(ui, pos2(x, line_y), palette.accent);
+            }
             x += width;
             widgets::line(
                 ui,
@@ -2185,17 +2235,19 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             if last.from_me && !is_call {
                 let tick_rect =
                     Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
-                widgets::ticks(
-                    ui,
-                    &palette,
-                    tick_rect,
-                    super::conversation::display_delivery(
-                        last.status,
-                        last.from_me,
-                        chat.kind,
-                        app.account_receipts_off,
-                    ),
-                );
+                if !censor_preview {
+                    widgets::ticks(
+                        ui,
+                        &palette,
+                        tick_rect,
+                        super::conversation::display_delivery(
+                            last.status,
+                            last.from_me,
+                            chat.kind,
+                            app.account_receipts_off,
+                        ),
+                    );
+                }
                 x += 20.0;
             } else if !last.from_me && chat.is_group() {
                 let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
@@ -2210,7 +2262,9 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                     1,
                 );
                 let width = sender.size().x;
-                sender.paint(ui, pos2(x, line_y), preview_color);
+                if !censor_preview {
+                    sender.paint(ui, pos2(x, line_y), preview_color);
+                }
                 x += width;
             }
             let preview_icon = preview_kind.map(|kind| {
@@ -2261,7 +2315,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 1,
             )
             .with_accessible_text(accessible);
-            if let Some((icon, tint)) = preview_icon {
+            if let Some((icon, tint)) = preview_icon.filter(|_| !censor_preview) {
                 let icon_rect = Rect::from_center_size(
                     pos2(icon_x + 6.5, line_y + words.size().y / 2.0 + 0.5),
                     Vec2::splat(13.0),
@@ -2281,18 +2335,14 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         } else {
             widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
         };
-        if app.settings.blur_chat_list
-            && app.settings.blur_previews
-            && !response.hovered()
-            && !selected
-        {
-            // Dim anything painted beside the preview (sender, draft) too.
-            ui.painter().rect_filled(
-                Rect::from_min_max(pos2(left, line_y - 2.0), pos2(badge_right, line_y + 18.0)),
-                4.0,
-                palette.panel.gamma_multiply(0.72),
+        if censor_preview {
+            paint_blurred(
+                &preview,
+                ui,
+                pos2(x, line_y),
+                preview_color,
+                app.settings.blur_intensity,
             );
-            paint_blurred(&preview, ui, pos2(x, line_y), preview_color, app.settings.blur_intensity);
         } else {
             preview.paint(ui, pos2(x, line_y), preview_color);
         }
@@ -2393,7 +2443,13 @@ struct RowLine {
 /// all, only soft word-shaped bars where the words would be, layered from
 /// a wide faint halo to a denser core so the edges melt like a real blur.
 /// Nothing readable survives, and there is no doubled-text look.
-fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, intensity: f32) {
+pub(super) fn paint_blurred(
+    line: &widgets::Line,
+    ui: &egui::Ui,
+    at: egui::Pos2,
+    color: egui::Color32,
+    intensity: f32,
+) {
     let size = line.size();
     if size.x < 4.0 || size.y < 4.0 {
         return;
@@ -2421,10 +2477,173 @@ fn paint_blurred(line: &widgets::Line, ui: &egui::Ui, at: egui::Pos2, color: egu
                 pos2(x - grow, top - grow * 0.7),
                 pos2(x + width + grow, top + height + grow * 0.7),
             );
-            ui.painter()
-                .rect_filled(rect, height / 2.0 + grow, color.gamma_multiply(alpha * (0.45 + 1.1 * intensity.clamp(0.0, 1.0))));
+            ui.painter().rect_filled(
+                rect,
+                height / 2.0 + grow,
+                color.gamma_multiply(alpha * (0.45 + 1.1 * intensity.clamp(0.0, 1.0))),
+            );
         }
         x += width + 7.0;
+    }
+}
+
+/// The blur settings the other panes need each frame, published into the
+/// context by whichever allowed pane draws first: the conversation censors
+/// its media from it, and the idle censor (a plugin, so it covers every
+/// page, dialogs included) reads its timing from it. It persists in the
+/// context, so pages that publish nothing (login, the lock screen) keep
+/// the last published values.
+#[derive(Clone, Copy)]
+pub(super) struct BlurConfig {
+    pub(super) media: bool,
+    pub(super) idle: bool,
+    pub(super) idle_seconds: u32,
+    pub(super) intensity: f32,
+    pub(super) dark: bool,
+}
+
+fn blur_config_id() -> egui::Id {
+    egui::Id::unique("blur-config")
+}
+
+/// Publishes this frame's [`BlurConfig`] from the settings.
+pub(super) fn publish_blur_config(app: &App, ui: &egui::Ui) {
+    let config = BlurConfig {
+        media: app.settings.blur_media,
+        idle: app.settings.blur_idle,
+        idle_seconds: app.settings.blur_idle_seconds,
+        intensity: app.settings.blur_intensity,
+        dark: app.palette.dark,
+    };
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(blur_config_id(), config));
+}
+
+/// The last published [`BlurConfig`], if a pane has drawn yet.
+pub(super) fn blur_config(ctx: &egui::Context) -> Option<BlurConfig> {
+    ctx.data(|data| data.get_temp(blur_config_id()))
+}
+
+/// A stable seed for a censor mosaic, so a picture's pixels do not
+/// shimmer as it scrolls.
+pub(super) fn censor_seed(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// One mosaic pixel's shade: an opaque grey near the theme's panel tone,
+/// varied by a fixed hash of its place. `intensity` widens the spread;
+/// the pixel is opaque at every intensity, so nothing under it shows.
+fn censor_shade(dark: bool, intensity: f32, seed: u64, column: u64, row: u64) -> egui::Color32 {
+    let mut hash =
+        seed ^ column.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ row.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    hash ^= hash >> 29;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 32;
+    let base = if dark { 44.0 } else { 206.0 };
+    let spread = 14.0 + 48.0 * intensity.clamp(0.0, 1.0);
+    let offset = ((hash % 1000) as f32 / 999.0 * 2.0 - 1.0) * spread;
+    let value = (base + offset).clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgb(value, value, value.saturating_add(if dark { 6 } else { 0 }))
+}
+
+/// Censors `rect` for real: an opaque pixel mosaic over whatever was
+/// painted there, with an eye-off mark when the rect is big enough to
+/// carry one. No glyph and no picture survives it, at any intensity.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_censor(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    intensity: f32,
+    seed: u64,
+    icon: bool,
+) {
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, radius, censor_shade(dark, intensity, seed, 0, 0));
+    // Bounded block count, so censoring the whole window stays cheap.
+    let block = (rect.width().min(rect.height()) / 7.0)
+        .clamp(12.0, 34.0)
+        .max(rect.width() / 44.0)
+        .max(rect.height() / 44.0);
+    // Keep the square pixels inside the rounded corners; the base fill
+    // covers the band they leave.
+    let inner = rect.shrink((radius * 0.6).min(block * 0.5));
+    if inner.width() > 0.0 && inner.height() > 0.0 {
+        let columns = (inner.width() / block).ceil() as u64;
+        let rows = (inner.height() / block).ceil() as u64;
+        for row in 0..rows {
+            for column in 0..columns {
+                let cell = Rect::from_min_size(
+                    pos2(
+                        inner.left() + column as f32 * block,
+                        inner.top() + row as f32 * block,
+                    ),
+                    Vec2::splat(block + 0.5),
+                );
+                painter.rect_filled(
+                    cell,
+                    0.0,
+                    censor_shade(dark, intensity, seed, column + 1, row + 1),
+                );
+            }
+        }
+    }
+    if icon && rect.width().min(rect.height()) > 44.0 {
+        let disc = Rect::from_center_size(rect.center(), Vec2::splat(36.0));
+        painter.circle_filled(disc.center(), 18.0, egui::Color32::from_black_alpha(140));
+        theme::paint_icon(ui, Icon::EyeOff, disc, 18.0, egui::Color32::WHITE);
+    }
+}
+
+/// [`paint_censor`] for a round picture: an opaque mosaic disc.
+pub(super) fn paint_censor_circle(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    radius: f32,
+    dark: bool,
+    intensity: f32,
+    seed: u64,
+    icon: bool,
+) {
+    if radius < 2.0 {
+        return;
+    }
+    let painter = ui.painter();
+    painter.circle_filled(center, radius, censor_shade(dark, intensity, seed, 0, 0));
+    let block = (radius / 3.0).clamp(8.0, 22.0);
+    let steps = (radius * 2.0 / block).ceil() as i64;
+    for row in 0..steps {
+        for column in 0..steps {
+            let cell = Rect::from_min_size(
+                pos2(
+                    center.x - radius + column as f32 * block,
+                    center.y - radius + row as f32 * block,
+                ),
+                Vec2::splat(block + 0.5),
+            );
+            // Only pixels that sit inside the disc, so none spill out.
+            if cell.center().distance(center) + block * 0.35 < radius {
+                painter.rect_filled(
+                    cell,
+                    0.0,
+                    censor_shade(dark, intensity, seed, column as u64 + 1, row as u64 + 1),
+                );
+            }
+        }
+    }
+    if icon && radius > 44.0 {
+        let disc = Rect::from_center_size(center, Vec2::splat(36.0));
+        painter.circle_filled(center, 18.0, egui::Color32::from_black_alpha(140));
+        theme::paint_icon(ui, Icon::EyeOff, disc, 18.0, egui::Color32::WHITE);
     }
 }
 
@@ -2443,22 +2662,16 @@ fn paint_row_head(
     let avatar_rect = row_avatar(rect);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
     if head.blur_avatar {
-        // Censor the picture with soft concentric discs; no image shows.
-        let center = avatar_rect.center();
-        let radius = avatar_rect.width() / 2.0;
-        for (scale, alpha) in [(1.0, 0.55), (0.78, 0.45), (0.55, 0.35)] {
-            ui.painter().circle_filled(
-                center,
-                radius * scale,
-                palette
-                    .dim
-                    .gamma_multiply(alpha * (0.5 + head.blur_intensity)),
-            );
-        }
-        ui.painter().circle_filled(
-            center,
-            radius,
-            palette.panel.gamma_multiply(0.35 + 0.45 * head.blur_intensity),
+        // Censor the picture with an opaque mosaic disc; the translucent
+        // discs this replaces let the picture show through.
+        paint_censor_circle(
+            ui,
+            avatar_rect.center(),
+            avatar_rect.width() / 2.0,
+            palette.dark,
+            head.blur_intensity,
+            censor_seed(head.id),
+            false,
         );
     }
     if head.disappearing {
@@ -3251,6 +3464,25 @@ fn voice_speed_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Cha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A censor pixel is opaque at every intensity and in both themes:
+    /// a translucent one would let the picture under it show through,
+    /// as the old avatar discs did. Its seed is stable per picture.
+    #[test]
+    fn censor_pixels_are_opaque_and_seeded() {
+        for dark in [true, false] {
+            for intensity in [0.0, 0.5, 1.0] {
+                for column in 0..8 {
+                    for row in 0..8 {
+                        let shade = censor_shade(dark, intensity, censor_seed("m1"), column, row);
+                        assert_eq!(shade.a(), 255, "dark={dark} intensity={intensity}");
+                    }
+                }
+            }
+        }
+        assert_eq!(censor_seed("m1"), censor_seed("m1"));
+        assert_ne!(censor_seed("m1"), censor_seed("m2"));
+    }
 
     /// The list's title is asked for by itself, in the reader's language: a
     /// name chosen first and translated after is one the template never

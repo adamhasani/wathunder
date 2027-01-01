@@ -14,6 +14,10 @@ impl Worker {
     /// none, and always its persona id, which a direct prompt carries and
     /// which is this account's own, not a hardcoded default.
     pub(super) fn ask_bot_names(&mut self) {
+        // Asked afresh on each connection: a profile that answered
+        // empty (no name, no description) on the last one may answer
+        // now, and the about text follows the profile's current one.
+        self.bot_names_asked.clear();
         let Ok(chats) = self.archive.chats() else {
             return;
         };
@@ -65,13 +69,13 @@ impl Worker {
                     return;
                 }
             };
-            let (names, personas, failed) = match client.query_usync(query).await {
+            let (names, personas, mut abouts, failed) = match client.query_usync(query).await {
                 Ok(response) => {
                     let mut names = Vec::new();
                     let mut personas = Vec::new();
+                    let mut abouts = Vec::new();
                     for user in &response.users {
-                        let Some(id) = user.id.as_ref().map(|id| id.to_non_ad().to_string())
-                        else {
+                        let Some(id) = user.id.as_ref().map(|id| id.to_non_ad().to_string()) else {
                             continue;
                         };
                         let Some(UsyncProtocolResult::Bot(UsyncOutcome::Value(profile))) =
@@ -80,17 +84,49 @@ impl Worker {
                             continue;
                         };
                         names.push((id.clone(), profile.name.to_string()));
+                        // The profile's description is the bot's about
+                        // text, as contact info shows it on the phone;
+                        // it used to be read for the name alone and the
+                        // rest dropped, leaving the header empty.
+                        if !profile.description.trim().is_empty() {
+                            abouts.push((id.clone(), profile.description.trim().to_owned()));
+                        }
                         if !profile.persona_id.trim().is_empty() {
                             personas.push((id, profile.persona_id.to_string()));
                         }
                     }
-                    (names, personas, false)
+                    (names, personas, abouts, false)
                 }
                 Err(error) => {
                     log::warn!("could not read bot names: {error}");
-                    (Vec::new(), Vec::new(), true)
+                    (Vec::new(), Vec::new(), Vec::new(), true)
                 }
             };
+            // A bot whose profile carried no description (Muse's is
+            // often empty) may still answer a status text through the
+            // ordinary USync user info, as a person's about does.
+            if !failed {
+                let missing: Vec<Jid> = names
+                    .iter()
+                    .map(|(id, _)| id)
+                    .filter(|id| !abouts.iter().any(|(about_id, _)| about_id == *id))
+                    .filter_map(|id| id.parse::<Jid>().ok())
+                    .collect();
+                if !missing.is_empty()
+                    && let Ok(info) = client.contacts().get_user_info(&missing).await
+                {
+                    for jid in &missing {
+                        if let Some(status) = info
+                            .get(jid)
+                            .and_then(|info| info.status.as_deref())
+                            .map(str::trim)
+                            .filter(|status| !status.is_empty())
+                        {
+                            abouts.push((jid.to_non_ad().to_string(), status.to_owned()));
+                        }
+                    }
+                }
+            }
             let muse = muse.filter(|muse| !has_name(&names, muse));
             if !failed {
                 log::info!("bot names: {} of {asked} named", names.len());
@@ -99,6 +135,7 @@ impl Worker {
                 generation,
                 names,
                 personas,
+                abouts,
                 failed,
             });
             // Muse's bot profile is often empty; its name is in an A/B prop,
@@ -146,6 +183,7 @@ impl Worker {
         generation: u64,
         names: Vec<(String, String)>,
         personas: Vec<(String, String)>,
+        abouts: Vec<(String, String)>,
         failed: bool,
     ) {
         if generation != self.privacy_generation {
@@ -174,6 +212,15 @@ impl Worker {
             // interface, so the chat row may take the profile's.
             if chat.name != name && self.archive.rename_chat(&id, name).is_ok() {
                 self.emit_chat(&id);
+            }
+        }
+        for (id, about) in abouts {
+            let about = about.trim();
+            if !about.is_empty() && crate::model::is_bot(&id) {
+                self.emit(Event::BotAbout {
+                    id,
+                    about: about.to_owned(),
+                });
             }
         }
     }
@@ -206,7 +253,7 @@ mod tests {
     /// refresh cannot turn it back into the id (#1243).
     #[tokio::test]
     async fn a_bot_chat_takes_its_profile_name_and_keeps_it() {
-        let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
+        let (mut worker, events, _inbox, _wa) = super::super::receipt_tests::worker();
         let bot = "1807000000000001@bot";
         worker.ensure_chat(bot, None);
         let chat = worker.archive.chat(bot).unwrap().unwrap();
@@ -216,8 +263,16 @@ mod tests {
             generation,
             vec![(bot.to_owned(), " Fixture AI ".to_owned())],
             Vec::new(),
+            vec![(bot.to_owned(), " Helps with fixtures ".to_owned())],
             false,
         );
+        // The profile's description reaches the interface as the bot's
+        // about text, for the header and contact info.
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::BotAbout { id, about }
+                if id == bot && about == "Helps with fixtures"
+        )));
         let chat = worker.archive.chat(bot).unwrap().unwrap();
         assert_eq!(chat.name, "Fixture AI");
         assert!(!needs_bot_name(&chat));
@@ -236,11 +291,13 @@ mod tests {
             generation,
             vec![(person.to_owned(), "Bot".to_owned())],
             Vec::new(),
+            Vec::new(),
             false,
         );
         worker.bot_names(
             generation + 1,
             vec![(bot.to_owned(), "Other".to_owned())],
+            Vec::new(),
             Vec::new(),
             false,
         );
@@ -256,7 +313,13 @@ mod tests {
     async fn a_failed_bot_name_query_is_asked_again() {
         let (mut worker, _events, _inbox, _wa) = super::super::receipt_tests::worker();
         worker.bot_names_asked.insert("1@bot".to_owned());
-        worker.bot_names(worker.privacy_generation, Vec::new(), Vec::new(), true);
+        worker.bot_names(
+            worker.privacy_generation,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            true,
+        );
         assert!(worker.bot_names_asked.is_empty());
     }
 
@@ -295,6 +358,7 @@ mod tests {
         worker.bot_names(
             generation,
             vec![(muse.to_owned(), "Profile".to_owned())],
+            Vec::new(),
             Vec::new(),
             false,
         );

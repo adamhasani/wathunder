@@ -615,6 +615,11 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                 theme::text(ui, status, theme::regular(12.5), palette.dim);
             }
         }
+        // A bot's about text from its USync profile, where a person's
+        // would sit under their name.
+        if let Some(about) = app.bot_about.get(id) {
+            theme::text(ui, about.clone(), theme::regular(13.5), palette.secondary);
+        }
         if let Some(until) = shown.muted_until {
             let muted = if until == 0 {
                 crate::i18n::gettext(locale, "Muted").into_owned()

@@ -4168,8 +4168,7 @@ mod tests {
         action.direct_path = None;
         action.url = Some("https://static.whatsapp.net/sticker?id=1".into());
         assert!(fetchable(&action));
-        let download =
-            FavoriteDownload::new(action, digest_of_hash(&hash).expect("digest"));
+        let download = FavoriteDownload::new(action, digest_of_hash(&hash).expect("digest"));
         use sha2::{Digest, Sha256};
         assert_eq!(download.file_sha256(), Some(&Sha256::digest(&bytes)[..]));
         assert_eq!(

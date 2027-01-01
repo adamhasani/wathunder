@@ -113,9 +113,9 @@ fn unified_parts(data: &[u8]) -> Vec<String> {
         .ok()
         .and_then(|value| match value {
             // Some replies double-encode: a JSON string holding the document.
-            serde_json::Value::String(inner) => {
-                serde_json::from_str(&inner).ok().or(Some(serde_json::Value::String(inner)))
-            }
+            serde_json::Value::String(inner) => serde_json::from_str(&inner)
+                .ok()
+                .or(Some(serde_json::Value::String(inner))),
             other => Some(other),
         })
         .or_else(|| {

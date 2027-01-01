@@ -32,7 +32,9 @@ precedence, including removing a star or pin.
   ZapFast archives new messages and asks the phone for older messages when
   you scroll past the archive, or in the background when **Fetch older
   history** is on in Settings > Chats. The phone must be online for these
-  requests and to re-upload expired attachments.
+  requests and to re-upload expired attachments. A channel's older posts
+  come from WhatsApp's servers instead, so paging back through a channel
+  does not need the phone.
 - **Other features.** Sending, receiving, receipts, and presence go through
   WhatsApp's servers directly; the phone can be offline for all of it.
 

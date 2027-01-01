@@ -867,11 +867,8 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.focus());
     visuals.window_stroke = Stroke::new(1.0, palette.outline);
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
-    visuals.menu_corner_radius = CornerRadius::same(if palette.iphone() {
-        RADIUS + 8
-    } else {
-        RADIUS
-    });
+    visuals.menu_corner_radius =
+        CornerRadius::same(if palette.iphone() { RADIUS + 8 } else { RADIUS });
     visuals.window_shadow = palette.modal_shadow();
     visuals.popup_shadow = palette.float_shadow();
     let corner = CornerRadius::same(if palette.iphone() {
@@ -1936,7 +1933,10 @@ mod tests {
             let middle = palette.glass().a();
             palette.glass_tint = 1.0;
             let tinted = palette.glass().a();
-            assert!(clear < middle && middle <= tinted, "{clear} {middle} {tinted}");
+            assert!(
+                clear < middle && middle <= tinted,
+                "{clear} {middle} {tinted}"
+            );
         }
     }
 

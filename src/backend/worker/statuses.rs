@@ -300,11 +300,12 @@ impl Worker {
     }
 
     /// Asks the phone for the current status feed on every connection.
-    /// The INITIAL_STATUS_V3 chunk is not resent on an ordinary reconnect,
-    /// and a post made on the phone while this device was away (our own
+    /// The INITIAL_STATUS_V3 chunk is not resent on every reconnect, and a
+    /// post made on the phone while this device was away (our own
     /// included) otherwise never reaches Updates. The answer arrives as a
-    /// history chunk carrying the status@broadcast conversation, which
-    /// `file_history` files like the initial feed.
+    /// history chunk carrying the feed in `status_v3_messages` or as the
+    /// status@broadcast conversation; `parse_history` and `file_history`
+    /// file either shape like the initial feed.
     pub(super) fn request_status_feed(&mut self) {
         let Some(client) = self.client.clone() else {
             return;
@@ -324,11 +325,23 @@ impl Worker {
     }
 
     /// Files the status posts a history chunk carries. WhatsApp sends the
-    /// current feed in the INITIAL_STATUS_V3 chunk as the status@broadcast
-    /// conversation; dropping that conversation (as every other broadcast
-    /// list is dropped) left Updates empty until a post arrived live.
-    pub(super) fn file_history_statuses(&mut self, messages: Vec<ParsedMessage>) {
+    /// current feed in the INITIAL_STATUS_V3 chunk's `status_v3_messages`
+    /// (wrapped as the status@broadcast conversation by `parse_history`);
+    /// dropping it, as every other broadcast list is dropped, left Updates
+    /// empty until a post arrived live. `revoked` names posts the same
+    /// chunk took back: they are removed first, so a post and its revoke
+    /// in one chunk cannot leave the post standing.
+    pub(super) fn file_history_statuses(
+        &mut self,
+        messages: Vec<ParsedMessage>,
+        revoked: &[String],
+    ) {
         let mut filed = false;
+        for target in revoked {
+            if self.archive.remove_status(target).is_ok() {
+                filed = true;
+            }
+        }
         for message in messages {
             if message.revoked_by_sender || self.archive.status_removed(&message.id).unwrap_or(true)
             {
@@ -391,6 +404,21 @@ impl Worker {
                 continue;
             }
             let _ = self.archive.set_status_raw(&status.id, &message.raw);
+            // Our own post made on the phone carries who has seen it in
+            // its history receipts; without them "My status" shows the
+            // post but never its viewers.
+            if from_me {
+                for receipt in &message.receipts {
+                    // A zero is a time the phone does not have.
+                    let Some(at) = receipt.read_timestamp.filter(|&at| at > 0) else {
+                        continue;
+                    };
+                    let viewer = self.canonical_str(&receipt.user_jid);
+                    if !self.is_me(&viewer) {
+                        let _ = self.archive.record_status_viewer(&status.id, &viewer, at);
+                    }
+                }
+            }
             filed = true;
             if !already_downloaded
                 && let Some(image) = base.and_then(|b| b.image_message.as_option())

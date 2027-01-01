@@ -288,6 +288,7 @@ impl Section {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    super::chats::publish_blur_config(app, ui);
     super::banner(app, ui);
     let palette = app.palette;
     let locale = app.locale;
@@ -639,6 +640,49 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Blur profile pictures"),
         translated(locale, "Censor profile pictures in the list."),
         |settings| &mut settings.blur_avatars,
+    );
+    chats.toggle(
+        translated(locale, "Blur status"),
+        translated(
+            locale,
+            "Status updates in the Updates list and the viewer stay censored until you hover or click them.",
+        ),
+        |settings| &mut settings.blur_status,
+    );
+    chats.toggle(
+        translated(locale, "Blur media in chats"),
+        translated(
+            locale,
+            "Pictures, videos and stickers stay censored until you hover them. Clicking opens them as usual.",
+        ),
+        |settings| &mut settings.blur_media,
+    );
+    chats.toggle(
+        translated(locale, "Blur when idle"),
+        translated(
+            locale,
+            "The whole window is censored after a spell without mouse or keyboard. Moving the mouse reveals it.",
+        ),
+        |settings| &mut settings.blur_idle,
+    );
+    chats.row(
+        translated(locale, "Blur after"),
+        translated(
+            locale,
+            "Seconds without mouse or keyboard before the whole window is censored.",
+        ),
+        move |ui, app| {
+            let mut seconds = app.settings.blur_idle_seconds;
+            let response = ui.add(
+                egui::Slider::new(&mut seconds, 5..=300)
+                    .suffix(" s")
+                    .text(crate::i18n::gettext(app.locale, "Blur after")),
+            );
+            if response.changed() {
+                app.settings.blur_idle_seconds = seconds;
+                app.actions.push(Action::SettingsChanged);
+            }
+        },
     );
     chats.row(
         translated(locale, "Blur intensity"),
@@ -1612,6 +1656,7 @@ fn translation_picker(ui: &mut egui::Ui, app: &mut App) {
 
 /// Wallpaper colour picker and live preview.
 pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
+    super::chats::publish_blur_config(app, ui);
     super::banner(app, ui);
     let palette = app.palette;
     let body_height = ui.available_height().max(0.0);

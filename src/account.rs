@@ -98,6 +98,8 @@ pub struct Account {
     pub forward_titles: RefCell<HashMap<ChatId, String>>,
     pub typing: HashMap<ChatId, Vec<(String, ChatActivity, Instant)>>,
     pub presence: HashMap<String, crate::app::Presence>,
+    /// About text of bot chats, from their USync profiles, by chat id.
+    pub bot_about: HashMap<String, String>,
     /// The bot key status Settings shows, as the worker last reported it.
     pub bot_key_status: crate::backend::BotKeyStatus,
     pub account_receipts_off: bool,
@@ -329,6 +331,7 @@ impl Account {
             forward_titles: RefCell::default(),
             typing: HashMap::new(),
             presence: HashMap::new(),
+            bot_about: HashMap::new(),
             bot_key_status: crate::backend::BotKeyStatus::default(),
             account_receipts_off: false,
             avatars: HashMap::new(),

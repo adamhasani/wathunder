@@ -1698,6 +1698,255 @@ fn sticker_pack(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// The sticker maker's own choices: pack name, author, and shape. They
+/// live in `sticker-maker.json` in the config folder, which
+/// `backend::sticker_maker` reads when it makes the sticker, so they are
+/// remembered for the next one without a setting of their own.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct MakerChoices {
+    pack_name: String,
+    author: String,
+    /// "full", "fit", "circle", or "rounded".
+    shape: String,
+}
+
+impl Default for MakerChoices {
+    fn default() -> Self {
+        Self {
+            pack_name: "WAThunder".to_owned(),
+            author: String::new(),
+            shape: "full".to_owned(),
+        }
+    }
+}
+
+fn maker_choices_file(app: &App) -> std::path::PathBuf {
+    app.dirs.config.join("sticker-maker.json")
+}
+
+/// The choices as saved, loaded once per chosen source and kept in the
+/// dialog's own memory while it is edited.
+fn maker_choices(app: &App, ui: &egui::Ui, source: &std::path::Path) -> MakerChoices {
+    let id = egui::Id::unique("sticker-maker-choices");
+    let kept = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<(std::path::PathBuf, MakerChoices)>(id));
+    if let Some((kept_source, choices)) = kept
+        && kept_source == source
+    {
+        return choices;
+    }
+    let choices: MakerChoices = std::fs::read(maker_choices_file(app))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id, (source.to_owned(), choices.clone())));
+    choices
+}
+
+fn save_maker_choices(app: &App, ui: &egui::Ui, source: &std::path::Path, choices: &MakerChoices) {
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("sticker-maker-choices"),
+            (source.to_owned(), choices.clone()),
+        )
+    });
+    if let Ok(json) = serde_json::to_vec(choices) {
+        let _ = std::fs::create_dir_all(&app.dirs.config);
+        let _ = std::fs::write(maker_choices_file(app), json);
+    }
+}
+
+/// A source the dialog's own picker chose: a GIF or video the picture
+/// picker does not offer. The picker runs on its own thread, as the
+/// backend's does, and leaves its answer here for the next frame.
+static MAKER_PICKED: std::sync::Mutex<Option<Result<MakerSource, String>>> =
+    std::sync::Mutex::new(None);
+
+#[derive(Clone)]
+struct MakerSource {
+    path: std::path::PathBuf,
+    width: u32,
+    height: u32,
+    transparent: bool,
+}
+
+/// Whether a source is a video, by its name: the dialog only needs to
+/// know not to draw it as a picture and that it will move.
+fn maker_is_video(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp4" | "mov" | "m4v" | "webm" | "mkv" | "3gp" | "avi")
+    )
+}
+
+fn maker_is_animated(path: &std::path::Path) -> bool {
+    maker_is_video(path)
+        || matches!(
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| extension.to_ascii_lowercase())
+                .as_deref(),
+            Some("gif" | "webp")
+        )
+}
+
+/// Opens the file picker for a picture, GIF, or video to make a sticker
+/// from, on a thread of its own so the window does not freeze behind it.
+fn maker_pick_source(ctx: &egui::Context, title: String, filter: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(
+                filter,
+                &[
+                    "png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "webm", "mkv", "3gp",
+                    "avi",
+                ],
+            )
+            .pick_file();
+        // A cancelled picker says nothing.
+        if let Some(path) = picked {
+            let answer = maker_probe(&path).map(|(width, height, transparent)| MakerSource {
+                path,
+                width,
+                height,
+                transparent,
+            });
+            if let Ok(mut slot) = MAKER_PICKED.lock() {
+                *slot = Some(answer);
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// A chosen source's size and whether it has see-through pixels: pictures
+/// and GIFs through the image decoder, MP4 through its track, the rest
+/// through ffprobe when the computer has it.
+fn maker_probe(path: &std::path::Path) -> Result<(u32, u32, bool), String> {
+    if maker_is_video(path) {
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(mp4) =
+                mp4::Mp4Reader::read_header(std::io::Cursor::new(&bytes), bytes.len() as u64)
+            && let Some(track) = mp4
+                .tracks()
+                .values()
+                .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))
+        {
+            let (width, height) = (u32::from(track.width()), u32::from(track.height()));
+            if width > 0 && height > 0 {
+                return Ok((width, height, false));
+            }
+        }
+        return maker_ffprobe(path)
+            .map(|(width, height)| (width, height, false))
+            .ok_or_else(|| "This video could not be read".to_owned());
+    }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let picture = image::load_from_memory(&bytes)
+        .map_err(|error| format!("This picture could not be read: {error}"))?;
+    let transparent =
+        picture.color().has_alpha() && picture.to_rgba8().pixels().any(|pixel| pixel[3] < 255);
+    Ok((picture.width(), picture.height(), transparent))
+}
+
+fn maker_ffprobe(path: &std::path::Path) -> Option<(u32, u32)> {
+    let format = match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("webm" | "mkv") => "matroska",
+        Some("avi") => "avi",
+        _ => "mov",
+    };
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = std::process::Command::new("ffprobe");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let output = command
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            format,
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    let probe = String::from_utf8_lossy(&output.stdout);
+    let (mut width, mut height, mut rotation) = (None, None, None);
+    for line in probe.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        match key {
+            "width" => width = value.trim().parse::<u32>().ok(),
+            "height" => height = value.trim().parse::<u32>().ok(),
+            "rotation" | "TAG:rotate" => rotation = value.trim().parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+    let (width, height) = (width.filter(|&w| w > 0)?, height.filter(|&h| h > 0)?);
+    let quarter = (rotation.unwrap_or(0.0) / 90.0).round();
+    if quarter.is_finite() && quarter % 2.0 != 0.0 {
+        Some((height, width))
+    } else {
+        Some((width, height))
+    }
+}
+
+/// One labelled line of the sticker maker: pack name or author. Returns
+/// whether it changed, so the choice is saved as it is typed.
+fn maker_field(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    label: &str,
+    value: &mut String,
+    id: &'static str,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        theme::text(ui, label, theme::regular(13.0), palette.secondary);
+        Frame::new()
+            .fill(palette.surface)
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                changed = ui
+                    .add(
+                        super::widgets::one_line(value)
+                            .id(egui::Id::unique(id))
+                            .font(theme::regular(13.0))
+                            .text_color(palette.text)
+                            .frame(Frame::NONE)
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed();
+            });
+    });
+    changed
+}
+
 /// Height of the sticker maker's picture area.
 const MAKER_VIEW: f32 = 300.0;
 
@@ -1707,10 +1956,35 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     title(ui, app, &crate::i18n::gettext(locale, "Make a sticker"));
+    // A GIF or video the dialog's own picker chose replaces the source.
+    if let Ok(mut slot) = MAKER_PICKED.lock()
+        && let Some(answer) = slot.take()
+    {
+        match answer {
+            Ok(source) => {
+                app.sticker_draft = Some(crate::model::StickerDraft {
+                    crop: crate::model::StickerCrop::centered(source.width, source.height),
+                    keep_transparent: source.transparent,
+                    source: source.path,
+                    width: source.width,
+                    height: source.height,
+                    transparent: source.transparent,
+                    emojis: String::new(),
+                });
+            }
+            Err(error) => {
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("sticker-maker-error"), error)
+                });
+            }
+        }
+    }
     let Some(mut draft) = app.sticker_draft.clone() else {
         cancel_row(app, ui);
         return;
     };
+    let mut choices = maker_choices(app, ui, &draft.source);
+    let mut choices_changed = false;
     let (area, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), MAKER_VIEW), Sense::drag());
     let scale = (area.width() / draft.width as f32).min(area.height() / draft.height as f32);
@@ -1730,9 +2004,24 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
     if ui.is_rect_visible(area) {
         ui.painter()
             .rect_filled(area, CornerRadius::same(theme::RADIUS), palette.surface);
-        super::widgets::file_image(ui, &draft.source)
-            .fit_to_exact_size(picture.size())
-            .paint_at(ui, picture);
+        if maker_is_video(&draft.source) {
+            let name = draft
+                .source
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.painter().text(
+                picture.center(),
+                egui::Align2::CENTER_CENTER,
+                name,
+                theme::regular(13.0),
+                palette.secondary,
+            );
+        } else {
+            super::widgets::file_image(ui, &draft.source)
+                .fit_to_exact_size(picture.size())
+                .paint_at(ui, picture);
+        }
         let crop = egui::Rect::from_min_size(
             picture.min + vec2(draft.crop.x as f32, draft.crop.y as f32) * scale,
             egui::Vec2::splat(draft.crop.side as f32 * scale),
@@ -1755,12 +2044,31 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter().rect_filled(outside, 0.0, shade);
             }
         }
-        ui.painter().rect_stroke(
-            crop,
-            0.0,
-            Stroke::new(2.0, egui::Color32::WHITE),
-            egui::StrokeKind::Inside,
-        );
+        // The outline is the shape the sticker will be cut to; Fit keeps
+        // the whole picture, so its outline is the picture itself.
+        let outline = Stroke::new(2.0, egui::Color32::WHITE);
+        match choices.shape.as_str() {
+            "fit" => {
+                ui.painter()
+                    .rect_stroke(picture, 0.0, outline, egui::StrokeKind::Inside);
+            }
+            "circle" => {
+                ui.painter()
+                    .circle_stroke(crop.center(), crop.width() / 2.0, outline);
+            }
+            "rounded" => {
+                ui.painter().rect_stroke(
+                    crop,
+                    CornerRadius::same((crop.width() * 96.0 / 512.0) as u8),
+                    outline,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            _ => {
+                ui.painter()
+                    .rect_stroke(crop, 0.0, outline, egui::StrokeKind::Inside);
+            }
+        }
     }
     let response = response.on_hover_cursor(egui::CursorIcon::Grab);
     let _ = response;
@@ -1814,6 +2122,79 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
             )
             .bidi_hint(&hint);
         });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        theme::text(
+            ui,
+            crate::i18n::gettext(locale, "Shape"),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+        for (value, label) in [
+            ("full", crate::i18n::gettext(locale, "Full")),
+            ("fit", crate::i18n::gettext(locale, "Fit")),
+            ("circle", crate::i18n::gettext(locale, "Circle")),
+            ("rounded", crate::i18n::gettext(locale, "Rounded")),
+        ] {
+            if super::widgets::filter_chip(ui, &palette, &label, 0, choices.shape == value)
+                .clicked()
+                && choices.shape != value
+            {
+                choices.shape = value.to_owned();
+                choices_changed = true;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    choices_changed |= maker_field(
+        ui,
+        &palette,
+        &crate::i18n::gettext(locale, "Pack name"),
+        &mut choices.pack_name,
+        "sticker-maker-pack",
+    );
+    ui.add_space(6.0);
+    choices_changed |= maker_field(
+        ui,
+        &palette,
+        &crate::i18n::gettext(locale, "Author"),
+        &mut choices.author,
+        "sticker-maker-author",
+    );
+    if choices_changed {
+        save_maker_choices(app, ui, &draft.source, &choices);
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if theme::pill_button(
+            ui,
+            &palette,
+            &crate::i18n::gettext(locale, "Use a GIF or video…"),
+            false,
+        )
+        .clicked()
+        {
+            maker_pick_source(
+                ui.ctx(),
+                crate::i18n::gettext(locale, "Make a sticker").into_owned(),
+                crate::i18n::gettext(locale, "Pictures, GIFs and videos").into_owned(),
+            );
+        }
+        if maker_is_animated(&draft.source) {
+            theme::text(
+                ui,
+                crate::i18n::gettext(locale, "Animated: it stays moving, first 6 seconds"),
+                theme::regular(12.5),
+                palette.secondary,
+            );
+        }
+    });
+    if let Some(error) = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<String>(egui::Id::unique("sticker-maker-error")))
+    {
+        theme::text(ui, error, theme::regular(12.5), palette.danger);
+    }
     app.sticker_draft = Some(draft);
     ui.add_space(10.0);
     let can_send = app.open_chat.is_some();

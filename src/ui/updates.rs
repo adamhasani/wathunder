@@ -108,6 +108,27 @@ impl Group {
     pub fn unseen(&self) -> usize {
         self.statuses.iter().filter(|status| !status.viewed).count()
     }
+
+    /// Where the viewer opens this run: the first post not shown yet, as
+    /// on the phone, or the first post when all of them have been seen.
+    pub fn first_unseen(&self) -> usize {
+        self.statuses
+            .iter()
+            .position(|status| !status.viewed)
+            .unwrap_or(0)
+    }
+}
+
+/// The actions opening a poster's run in the viewer: opening lands on the
+/// first post, then the viewer steps to the first unseen one, so posts
+/// already seen are not replayed before the new ones.
+fn open_actions(group: &Group) -> Vec<Action> {
+    let mut actions = vec![Action::OpenStatusSender(group.sender.clone())];
+    actions.extend(std::iter::repeat_n(
+        Action::NextStatus,
+        group.first_unseen(),
+    ));
+    actions
 }
 
 /// Groups the statuses still inside their 24 hours by poster: ours first,
@@ -166,6 +187,7 @@ pub fn row_id(sender: &str) -> egui::Id {
 
 /// The list pane under the header: one row per poster.
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
+    super::chats::publish_blur_config(app, ui);
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
     let groups = groups_for_app(app);
@@ -294,7 +316,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Ac
         )
     });
     if response.clicked() {
-        actions.push(Action::OpenStatusSender(group.sender.clone()));
+        actions.extend(open_actions(group));
     }
     if !ui.is_rect_visible(rect) {
         return;
@@ -317,6 +339,19 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Ac
         &group.sender,
         picture.as_deref(),
     );
+    // Censored until hovered, or opened beside the list, as a chat row is.
+    let censored = app.settings.blur_status && !response.hovered() && !selected;
+    if censored {
+        super::chats::paint_censor_circle(
+            ui,
+            avatar_rect.center(),
+            avatar_rect.width() / 2.0,
+            palette.dark,
+            app.settings.blur_intensity,
+            super::chats::censor_seed(&group.sender),
+            false,
+        );
+    }
     // The ring stands clear of the picture, inside the row's highlight.
     ui.painter().circle_stroke(
         avatar_rect.center(),
@@ -352,20 +387,34 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Ac
         theme::medium(layout::NAME_SIZE)
     };
     let name_width = (right - stamp.size().x - 8.0 - left).max(0.0);
-    widgets::line(ui, &name, name_font, palette.text, name_width, 1).paint(
-        ui,
-        pos2(left, name_top),
-        palette.text,
-    );
-    widgets::line(
+    let name_line = widgets::line(ui, &name, name_font, palette.text, name_width, 1);
+    let summary_line = widgets::line(
         ui,
         &summary,
         theme::regular(layout::LINE_SIZE),
         line_color,
         (right - left).max(0.0),
         1,
-    )
-    .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), line_color);
+    );
+    if censored {
+        super::chats::paint_blurred(
+            &name_line,
+            ui,
+            pos2(left, name_top),
+            palette.text,
+            app.settings.blur_intensity,
+        );
+        super::chats::paint_blurred(
+            &summary_line,
+            ui,
+            pos2(left, rect.top() + layout::LINE_TOP),
+            line_color,
+            app.settings.blur_intensity,
+        );
+    } else {
+        name_line.paint(ui, pos2(left, name_top), palette.text);
+        summary_line.paint(ui, pos2(left, rect.top() + layout::LINE_TOP), line_color);
+    }
 }
 
 /// One followed channel under Updates: picture, name, latest post and
@@ -410,6 +459,18 @@ fn channel_row(
         &channel.id,
         picture.as_deref(),
     );
+    let censored = app.settings.blur_status && !response.hovered();
+    if censored {
+        super::chats::paint_censor_circle(
+            ui,
+            avatar_rect.center(),
+            avatar_rect.width() / 2.0,
+            palette.dark,
+            app.settings.blur_intensity,
+            super::chats::censor_seed(&channel.id),
+            false,
+        );
+    }
     let left = rect.left() + layout::TEXT_LEFT;
     let right = rect.right() - layout::RIGHT_INSET;
     let stamp = if channel.last_activity > 0 {
@@ -427,33 +488,50 @@ fn channel_row(
         palette.dim,
     );
     let name_width = (right - stamp_galley.size().x - 8.0 - left).max(0.0);
-    widgets::line(
+    let name_line = widgets::line(
         ui,
         &channel.name,
         theme::medium(layout::NAME_SIZE),
         palette.text,
         name_width,
         1,
-    )
-    .paint(ui, pos2(left, name_top), palette.text);
+    );
     let summary = channel
         .last
         .as_ref()
         .map(|last| last.summary.clone())
         .unwrap_or_else(|| gettext(app.locale, "Channel").into_owned());
-    widgets::line(
+    let summary_line = widgets::line(
         ui,
         &summary,
         theme::regular(layout::LINE_SIZE),
         palette.secondary,
         (right - left).max(0.0),
         1,
-    )
-    .paint(
-        ui,
-        pos2(left, rect.top() + layout::LINE_TOP),
-        palette.secondary,
     );
+    if censored {
+        super::chats::paint_blurred(
+            &name_line,
+            ui,
+            pos2(left, name_top),
+            palette.text,
+            app.settings.blur_intensity,
+        );
+        super::chats::paint_blurred(
+            &summary_line,
+            ui,
+            pos2(left, rect.top() + layout::LINE_TOP),
+            palette.secondary,
+            app.settings.blur_intensity,
+        );
+    } else {
+        name_line.paint(ui, pos2(left, name_top), palette.text);
+        summary_line.paint(
+            ui,
+            pos2(left, rect.top() + layout::LINE_TOP),
+            palette.secondary,
+        );
+    }
 }
 
 /// The ring around a poster's picture: its width, and its gap to the picture.
@@ -462,6 +540,7 @@ const RING_GAP: f32 = 2.0;
 
 /// The pane beside the list: the viewer, the composer, or what Updates is.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    super::chats::publish_blur_config(app, ui);
     schedule_expiry(ui.ctx(), &app.statuses);
     // The header and the body meet with no gap: the body keeps its own room.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -630,7 +709,8 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let index = app.status_index.min(group.statuses.len() - 1);
     let status = group.statuses[index].clone();
     // What is drawn is seen: the app marks it, when the window shows it.
-    if !status.viewed {
+    // A censored post is not seen yet; it is marked below, on reveal.
+    if !status.viewed && !app.settings.blur_status {
         app.actions.push(Action::MarkStatusViewed {
             id: status.id.clone(),
             sender: group.sender.clone(),
@@ -648,6 +728,9 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         app.actions.push(Action::CloseStatusViewer);
     }
     let mut actions = Vec::new();
+    // Whether this post is revealed: hovered, or clicked once (the latch
+    // is per post, so stepping to the next post censors again).
+    let mut revealed = !app.settings.blur_status;
     body(&palette, ui, |ui| {
         progress(ui, &palette, group.statuses.len(), index);
         ui.add_space(GAP);
@@ -657,7 +740,46 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             ui.allocate_exact_size(vec2(room.x, (room.y - footer).max(120.0)), Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
-        post(app, ui, card, &status, &mut actions);
+        if app.settings.blur_status {
+            let latch = egui::Id::unique("status-blur-revealed");
+            let clicked = ui.input(|input| {
+                input.pointer.primary_clicked()
+                    && input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pos| card.contains(pos))
+            });
+            if clicked {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(latch, status.id.clone()));
+            }
+            revealed = ui.rect_contains_pointer(card)
+                || ui
+                    .ctx()
+                    .data(|data| data.get_temp::<String>(latch))
+                    .as_deref()
+                    == Some(status.id.as_str());
+        }
+        if revealed && !status.viewed && app.settings.blur_status {
+            actions.push(Action::MarkStatusViewed {
+                id: status.id.clone(),
+                sender: group.sender.clone(),
+            });
+        }
+        post(app, ui, card, &status, !revealed, &mut actions);
+        if !revealed {
+            // Over the post and its caption; the arrows and Save below
+            // are painted after, so they stay usable.
+            super::chats::paint_censor(
+                ui,
+                card,
+                f32::from(CARD_RADIUS),
+                palette.dark,
+                app.settings.blur_intensity,
+                super::chats::censor_seed(&status.id),
+                true,
+            );
+        }
         // Previous and Next ride on the card's edges, as on the phone.
         let arrow = |ui: &mut egui::Ui, center: egui::Pos2, icon: Icon, label: &str| {
             let rect = Rect::from_center_size(center, Vec2::splat(ARROW));
@@ -782,6 +904,29 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             ui.ctx().data_mut(|data| data.insert_temp(draft_id, draft));
         }
     });
+    if app.settings.blur_status && !revealed {
+        // The poster's picture and name in the header are censored with
+        // the post, until the pointer is over the header itself. Close
+        // at the right end stays clear.
+        let header = ui
+            .ctx()
+            .data(|data| data.get_temp::<Rect>(header_rect_id()));
+        if let Some(header) = header.filter(|header| !ui.rect_contains_pointer(*header)) {
+            let cover = Rect::from_min_max(
+                header.min,
+                pos2((header.right() - 52.0).max(header.left()), header.bottom()),
+            );
+            super::chats::paint_censor(
+                ui,
+                cover,
+                0.0,
+                palette.dark,
+                app.settings.blur_intensity,
+                super::chats::censor_seed(&group.sender),
+                false,
+            );
+        }
+    }
     // Arrow keys step through the run while no field holds the keyboard.
     if !ui.memory(|memory| memory.focused().is_some()) {
         if ui.input(|input| input.key_pressed(Key::ArrowRight)) && index + 1 < group.statuses.len()
@@ -817,6 +962,7 @@ fn post(
     ui: &mut egui::Ui,
     card: Rect,
     status: &StatusUpdate,
+    censored: bool,
     actions: &mut Vec<Action>,
 ) {
     let palette = app.palette;
@@ -896,6 +1042,8 @@ fn post(
                         }
                     }
                 }
+                // Censored: no blind Try-again button under the mosaic.
+                None if censored => {}
                 None => missing(
                     ui,
                     &palette,
@@ -916,7 +1064,13 @@ fn post(
         }
         Content::Video { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, Color32::BLACK);
-            let path = media.path.as_deref().filter(|path| path.is_file());
+            // A censored clip does not start: its sound would give it
+            // away, and the mosaic covers the card in the viewer anyway.
+            let path = if censored {
+                None
+            } else {
+                media.path.as_deref().filter(|path| path.is_file())
+            };
             let playing = path.and_then(|_| app.video.status(&status.id));
             match path {
                 Some(path) => clip(
@@ -931,6 +1085,9 @@ fn post(
                     playing,
                     actions,
                 ),
+                // Censored: nothing under the mosaic, and no blind
+                // Try-again button to click through it.
+                None if censored => {}
                 None => {
                     let failed = media.path.is_some() || status.download_failed;
                     // A clip downloads once its post is on screen.
@@ -1241,6 +1398,18 @@ fn my_status_row(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         &me,
         picture.as_deref(),
     );
+    let censored = app.settings.blur_status && !response.hovered();
+    if censored {
+        super::chats::paint_censor_circle(
+            ui,
+            avatar_rect.center(),
+            avatar_rect.width() / 2.0,
+            palette.dark,
+            app.settings.blur_intensity,
+            super::chats::censor_seed(&me),
+            false,
+        );
+    }
     // The plus badge on the picture's corner, as on the phone.
     let badge = pos2(avatar_rect.right() - 4.0, avatar_rect.bottom() - 4.0);
     ui.painter().circle_filled(badge, 9.0, palette.accent);
@@ -1252,28 +1421,45 @@ fn my_status_row(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         palette.on_accent,
     );
     let left = rect.left() + layout::TEXT_LEFT;
-    widgets::line(
+    let name_line = widgets::line(
         ui,
         gettext(app.locale, "My status").as_ref(),
         theme::medium(layout::NAME_SIZE),
         palette.text,
         (rect.right() - layout::RIGHT_INSET - left).max(0.0),
         1,
-    )
-    .paint(ui, pos2(left, rect.top() + layout::NAME_TOP), palette.text);
-    widgets::line(
+    );
+    let summary_line = widgets::line(
         ui,
         gettext(app.locale, "Tap to add status update").as_ref(),
         theme::regular(layout::LINE_SIZE),
         palette.secondary,
         (rect.right() - layout::RIGHT_INSET - left).max(0.0),
         1,
-    )
-    .paint(
-        ui,
-        pos2(left, rect.top() + layout::LINE_TOP),
-        palette.secondary,
     );
+    if censored {
+        super::chats::paint_blurred(
+            &name_line,
+            ui,
+            pos2(left, rect.top() + layout::NAME_TOP),
+            palette.text,
+            app.settings.blur_intensity,
+        );
+        super::chats::paint_blurred(
+            &summary_line,
+            ui,
+            pos2(left, rect.top() + layout::LINE_TOP),
+            palette.secondary,
+            app.settings.blur_intensity,
+        );
+    } else {
+        name_line.paint(ui, pos2(left, rect.top() + layout::NAME_TOP), palette.text);
+        summary_line.paint(
+            ui,
+            pos2(left, rect.top() + layout::LINE_TOP),
+            palette.secondary,
+        );
+    }
 }
 
 /// What the audience button in the composer says.
@@ -1785,6 +1971,49 @@ mod tests {
         );
         assert_eq!(ada.unseen(), 1);
         assert_eq!(ada.latest(), now - 100);
+    }
+
+    /// Opening a run starts at its first unseen post, not at the first
+    /// post: five updates with two new open on the fourth. A run with
+    /// nothing new still opens at the start.
+    #[test]
+    fn opening_a_run_starts_at_the_first_unseen_post() {
+        let now = crate::util::now();
+        let run = |viewed: [bool; 5]| {
+            let statuses: Vec<_> = viewed
+                .iter()
+                .enumerate()
+                .map(|(index, viewed)| {
+                    status(
+                        &format!("post-{index}"),
+                        "ada@s.whatsapp.net",
+                        now - 500 + index as i64 * 100,
+                        *viewed,
+                    )
+                })
+                .collect();
+            grouped(&statuses).pop().unwrap()
+        };
+        let partly_seen = run([true, true, true, false, false]);
+        assert_eq!(partly_seen.first_unseen(), 3);
+        assert_eq!(
+            open_actions(&partly_seen),
+            [
+                Action::OpenStatusSender("ada@s.whatsapp.net".into()),
+                Action::NextStatus,
+                Action::NextStatus,
+                Action::NextStatus,
+            ]
+        );
+        // An unseen post before a seen one is still where it opens.
+        assert_eq!(run([true, false, true, false, true]).first_unseen(), 1);
+        let all_seen = run([true; 5]);
+        assert_eq!(all_seen.first_unseen(), 0);
+        assert_eq!(
+            open_actions(&all_seen),
+            [Action::OpenStatusSender("ada@s.whatsapp.net".into())]
+        );
+        assert_eq!(run([false; 5]).first_unseen(), 0);
     }
 
     #[test]

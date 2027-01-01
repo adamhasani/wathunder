@@ -455,6 +455,10 @@ fn blur_intensity_default() -> f32 {
     0.5
 }
 
+fn blur_idle_seconds_default() -> u32 {
+    30
+}
+
 fn translation_target_default() -> String {
     crate::translate::DEFAULT_TARGET.to_owned()
 }
@@ -499,6 +503,21 @@ pub struct Settings {
     /// Censor strength, 0 (faint) to 1 (solid).
     #[serde(default = "blur_intensity_default")]
     pub blur_intensity: f32,
+    /// Censor status updates (the Updates list and the viewer) until
+    /// hovered or clicked. Off by default.
+    #[serde(default)]
+    pub blur_status: bool,
+    /// Censor pictures, videos and stickers in chats until hovered.
+    /// Off by default.
+    #[serde(default)]
+    pub blur_media: bool,
+    /// Censor the whole window after a spell without mouse or keyboard;
+    /// moving the mouse reveals it. Off by default.
+    #[serde(default)]
+    pub blur_idle: bool,
+    /// Seconds without interaction before the idle censor falls.
+    #[serde(default = "blur_idle_seconds_default")]
+    pub blur_idle_seconds: u32,
     /// iPhone-style emoji: the bundled Noto Color Emoji (glossy, the closest
     /// open set to Apple's) instead of the platform's. Apple Color Emoji
     /// itself is closed-licensed and cannot be bundled. Restart to apply.
@@ -797,6 +816,10 @@ impl Default for Settings {
             blur_previews: true,
             blur_avatars: false,
             blur_intensity: 0.5,
+            blur_status: false,
+            blur_media: false,
+            blur_idle: false,
+            blur_idle_seconds: 30,
             iphone_emoji: true,
             font: FontChoice::System,
             custom_titlebar: false,

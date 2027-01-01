@@ -49,9 +49,18 @@ impl AppDirs {
     fn with_overrides(mut self, lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         let mut moved = false;
         for (keys, dir) in [
-            (["WATHUNDER_CONFIG_DIR", "ZAPFAST_CONFIG_DIR"], &mut self.config),
-            (["WATHUNDER_STATE_DIR", "ZAPFAST_STATE_DIR"], &mut self.state),
-            (["WATHUNDER_CACHE_DIR", "ZAPFAST_CACHE_DIR"], &mut self.cache),
+            (
+                ["WATHUNDER_CONFIG_DIR", "ZAPFAST_CONFIG_DIR"],
+                &mut self.config,
+            ),
+            (
+                ["WATHUNDER_STATE_DIR", "ZAPFAST_STATE_DIR"],
+                &mut self.state,
+            ),
+            (
+                ["WATHUNDER_CACHE_DIR", "ZAPFAST_CACHE_DIR"],
+                &mut self.cache,
+            ),
         ] {
             let found = keys.iter().find_map(|key| lookup(key));
             if let Some(path) = found.map(PathBuf::from).filter(|p| p.is_absolute()) {

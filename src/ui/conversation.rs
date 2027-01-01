@@ -57,6 +57,7 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    super::chats::publish_blur_config(app, ui);
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
@@ -1100,6 +1101,12 @@ fn subtitle(app: &App, chat: &Chat) -> (String, Color32) {
         if let Some(seen) = presence.last_seen {
             return (crate::util::last_seen(app.locale, seen), palette.secondary);
         }
+    }
+    // A bot has no phone number and usually no last seen: its profile's
+    // about text is the line under its name, as on the phone. Typing and
+    // online above still outrank it while they last.
+    if let Some(about) = app.bot_about.get(&chat.id) {
+        return (about.clone(), palette.secondary);
     }
     match chat.phone() {
         Some(phone) if !app.is_saved_contact(&chat.id) => {
@@ -2837,6 +2844,7 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
             end -= REPLY_PICTURE;
             let picture = place(end, REPLY_PICTURE, REPLY_PICTURE);
             paint_reply_picture(ui, &palette, quoted, picture);
+            censor_media(ui, picture, 5.0, &quoted.id, ui.rect_contains_pointer(row));
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|data| data.insert_temp(reply_strip_id().with("picture"), picture));
@@ -5155,7 +5163,13 @@ fn top_of_history(
                 theme::spinner(ui, 16.0, palette.accent);
                 theme::text(
                     ui,
-                    crate::i18n::gettext(locale, "Loading older messages from your phone…"),
+                    // A channel's older posts come from the server, not
+                    // the phone.
+                    if view.chat.is_channel() {
+                        crate::i18n::gettext(locale, "Loading older messages…")
+                    } else {
+                        crate::i18n::gettext(locale, "Loading older messages from your phone…")
+                    },
                     theme::regular(12.5),
                     palette.secondary,
                 );
@@ -5248,7 +5262,12 @@ fn phone_history_link(
     }
     let response = theme::link(
         ui,
-        crate::i18n::gettext(view.locale, "Load older messages from your phone"),
+        // A channel's older posts come from the server, not the phone.
+        if view.chat.is_channel() {
+            crate::i18n::gettext(view.locale, "Load older messages")
+        } else {
+            crate::i18n::gettext(view.locale, "Load older messages from your phone")
+        },
         theme::regular(12.5),
         view.palette.accent,
     );
@@ -5907,9 +5926,19 @@ fn bubble(
 /// This keeps a row under the pointer during edge scrolling. The input hook
 /// adjusts positions before egui processes them, using the previous frame's
 /// view rectangle.
+///
+/// It also carries the idle censor (Blur when idle): a plugin is the one
+/// hook that runs on every page, dialogs and the lock screen included,
+/// without the window layout having to know about it. Its settings arrive
+/// via the published [`super::chats::BlurConfig`]; before any pane has
+/// published one, nothing is censored.
 pub struct SelectionLeash {
     pub view: std::sync::Arc<std::sync::Mutex<Option<Rect>>>,
     holding: bool,
+    /// When the mouse or keyboard last did anything.
+    last_activity: Option<std::time::Instant>,
+    /// Whether the idle censor is currently over the window.
+    idle_censored: bool,
 }
 
 impl SelectionLeash {
@@ -5917,8 +5946,27 @@ impl SelectionLeash {
         Self {
             view,
             holding: false,
+            last_activity: None,
+            idle_censored: false,
         }
     }
+}
+
+/// Whether an input event is the person doing something, for the idle
+/// censor. Focus changes are not: regaining focus must not reveal a
+/// window that was left censored.
+fn idle_activity(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::PointerMoved(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::MouseWheel { .. }
+            | egui::Event::Touch { .. }
+            | egui::Event::Key { .. }
+            | egui::Event::Text(_)
+            | egui::Event::Zoom(_)
+    )
 }
 
 impl egui::plugin::Plugin for SelectionLeash {
@@ -5926,7 +5974,27 @@ impl egui::plugin::Plugin for SelectionLeash {
         "zapfast-selection-leash"
     }
 
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        self.idle_overlay(ui);
+    }
+
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // The idle censor: any activity restarts its clock, and the
+        // activity that lifts it is swallowed whole, so the click or
+        // keystroke that reveals the window cannot also land blind on
+        // whatever was under the mosaic.
+        if super::chats::blur_config(ctx).is_some_and(|config| config.idle) {
+            if input.events.iter().any(idle_activity) {
+                self.last_activity = Some(std::time::Instant::now());
+                if self.idle_censored {
+                    self.idle_censored = false;
+                    input.events.retain(|event| !idle_activity(event));
+                    return;
+                }
+            }
+        } else {
+            self.idle_censored = false;
+        }
         let Some(view) = *self.view.lock().unwrap_or_else(|p| p.into_inner()) else {
             self.holding = false;
             return;
@@ -5968,6 +6036,44 @@ impl egui::plugin::Plugin for SelectionLeash {
         for index in gone.into_iter().rev() {
             input.events.remove(index);
         }
+    }
+}
+
+impl SelectionLeash {
+    /// The idle censor over the whole window, once the spell without
+    /// activity has run out; before that, a repaint is booked for the
+    /// moment it falls, so an idle window still censors itself.
+    fn idle_overlay(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(config) = super::chats::blur_config(&ctx).filter(|config| config.idle) else {
+            self.idle_censored = false;
+            return;
+        };
+        let now = std::time::Instant::now();
+        // First sight of the setting starts the clock; it never falls
+        // the moment it is switched on.
+        let last = *self.last_activity.get_or_insert(now);
+        let limit = std::time::Duration::from_secs(u64::from(config.idle_seconds.max(1)));
+        let idle_for = now.duration_since(last);
+        if idle_for >= limit {
+            self.idle_censored = true;
+        } else if !self.idle_censored {
+            ctx.request_repaint_after(limit - idle_for);
+        }
+        if !self.idle_censored {
+            return;
+        }
+        let window = ctx.content_rect();
+        let area = egui::Area::new(egui::Id::unique("idle-blur"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .fixed_pos(window.min)
+            .show(&ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(window.size(), Sense::hover());
+                super::chats::paint_censor(ui, rect, 0.0, config.dark, config.intensity, 0, true);
+            });
+        // Over toasts and menus drawn earlier this pass, too.
+        ctx.move_to_top(area.response.layer_id);
     }
 }
 
@@ -6760,9 +6866,7 @@ fn bubble_frame(
                 match state {
                     None => {
                         if ui
-                            .small_button(
-                                crate::i18n::gettext(view.locale, "Transcribe").as_ref(),
-                            )
+                            .small_button(crate::i18n::gettext(view.locale, "Transcribe").as_ref())
                             .clicked()
                         {
                             actions.push(Action::TranscribeVoice {
@@ -6775,10 +6879,7 @@ fn bubble_frame(
                     Some(crate::translate::Translation::Pending) => {
                         widgets::rich_text(
                             ui,
-                            &crate::i18n::gettext(
-                                view.locale,
-                                "Transcribing on this computer…",
-                            ),
+                            &crate::i18n::gettext(view.locale, "Transcribing on this computer…"),
                             theme::regular(12.5),
                             palette.secondary,
                         );
@@ -7631,6 +7732,13 @@ fn quote_block(
         );
         if ui.is_rect_visible(rect) {
             paint_reply_picture(ui, &palette, quoted, rect);
+            censor_media(
+                ui,
+                rect,
+                5.0,
+                &quoted.id,
+                ui.rect_contains_pointer(response.rect),
+            );
         }
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
@@ -9255,8 +9363,7 @@ fn context_menu(
             matches!(
                 rows.get(&(chat.clone(), message.id.clone())),
                 Some(
-                    crate::translate::Translation::Done(_)
-                        | crate::translate::Translation::Pending
+                    crate::translate::Translation::Done(_) | crate::translate::Translation::Pending
                 )
             )
         });
@@ -9296,8 +9403,7 @@ fn context_menu(
             matches!(
                 rows.get(&(chat.clone(), message.id.clone())),
                 Some(
-                    crate::translate::Translation::Done(_)
-                        | crate::translate::Translation::Pending
+                    crate::translate::Translation::Done(_) | crate::translate::Translation::Pending
                 )
             )
         });
@@ -11078,6 +11184,13 @@ fn album_tile(
                     .paint_at(ui, rect);
             }
         }
+        censor_media(
+            ui,
+            rect,
+            5.0,
+            &message.id,
+            response.hovered() || response.has_focus(),
+        );
         if matches!(message.content, Content::Video { .. }) {
             theme::paint_icon(ui, Icon::Play, rect, 30.0, Color32::WHITE);
         }
@@ -11267,6 +11380,13 @@ fn carousel_picture(
                 );
             }
         }
+        censor_media(
+            ui,
+            rect,
+            6.0,
+            &message.id,
+            response.hovered() || response.has_focus(),
+        );
         if media.path.is_none() {
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(42.0));
             ui.painter()
@@ -12796,6 +12916,57 @@ fn frame_size(
     fit_picture(w, h, max_width, max_height)
 }
 
+/// Censors a picture, video or sticker in the chat when Blur media is
+/// on, until it is hovered or keyboard-focused. Painted over the media
+/// in the same frame, so no frame ever shows it uncensored; the click
+/// underneath still opens or plays it as usual. The setting arrives via
+/// the published [`super::chats::BlurConfig`], so a bubble drawn without
+/// the page around it (tests) is never censored.
+fn censor_media(ui: &egui::Ui, rect: Rect, radius: f32, seed: &str, revealed: bool) {
+    if revealed {
+        return;
+    }
+    let Some(config) = super::chats::blur_config(ui.ctx()).filter(|config| config.media) else {
+        return;
+    };
+    super::chats::paint_censor(
+        ui,
+        rect,
+        radius,
+        config.dark,
+        config.intensity,
+        super::chats::censor_seed(seed),
+        true,
+    );
+}
+
+/// [`censor_media`] for a round video message.
+fn censor_media_circle(ui: &egui::Ui, center: egui::Pos2, radius: f32, seed: &str, revealed: bool) {
+    if revealed {
+        return;
+    }
+    let Some(config) = super::chats::blur_config(ui.ctx()).filter(|config| config.media) else {
+        return;
+    };
+    super::chats::paint_censor_circle(
+        ui,
+        center,
+        radius,
+        config.dark,
+        config.intensity,
+        super::chats::censor_seed(seed),
+        true,
+    );
+}
+
+/// Whether Blur media censors this rect right now: on, and the pointer
+/// is not over it. For media painted by a later step than its censor
+/// (a motion photo's clip over its picture).
+fn media_censored(ui: &egui::Ui, rect: Rect) -> bool {
+    super::chats::blur_config(ui.ctx()).is_some_and(|config| config.media)
+        && !ui.rect_contains_pointer(rect)
+}
+
 /// Draws an image or sticker, using its preview until downloaded. Returns its width.
 fn picture(
     ui: &mut egui::Ui,
@@ -12850,6 +13021,13 @@ fn picture(
                         unreadable = matches!(frame, animation::Frame::Unavailable);
                     }
                 }
+                censor_media(
+                    ui,
+                    rect,
+                    radius,
+                    &message.id,
+                    response.hovered() || response.has_focus(),
+                );
             }
             if unreadable {
                 actions.push(unreadable_media(view, message, path));
@@ -12903,6 +13081,13 @@ fn picture(
                         .sense(Sense::click()),
                 );
                 let rect = response.rect;
+                censor_media(
+                    ui,
+                    rect,
+                    if sticker.is_some() { 0.0 } else { radius },
+                    &message.id,
+                    response.hovered() || response.has_focus(),
+                );
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -12997,6 +13182,14 @@ fn picture(
                 paint_cover(ui, uri, rect, radius);
                 ui.painter()
                     .rect_filled(rect, radius, Color32::from_black_alpha(60));
+                // The download disc below stays over the censor.
+                censor_media(
+                    ui,
+                    rect,
+                    radius,
+                    &message.id,
+                    response.hovered() || response.has_focus(),
+                );
             }
             None => {
                 ui.painter().rect_filled(rect, radius, palette.surface);
@@ -13102,7 +13295,7 @@ fn motion_clip(
     let frame = motion
         .path
         .as_ref()
-        .filter(|_| playing)
+        .filter(|_| playing && !media_censored(ui, picture))
         .map(|path| (path, animation::frame(ui, path, picture, view.animate)));
     let icon = match (&frame, &motion.state) {
         (Some((_, animation::Frame::Ready(texture))), _) => {
@@ -13338,6 +13531,13 @@ fn video(
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
+            censor_media(
+                ui,
+                rect,
+                6.0,
+                &message.id,
+                response.hovered() || response.has_focus(),
+            );
         }
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -13391,6 +13591,14 @@ fn video(
                 (None, None) => {}
             },
         }
+        // The play disc, label and controls below stay over the censor.
+        censor_media(
+            ui,
+            rect,
+            6.0,
+            &message.id,
+            response.hovered() || response.has_focus(),
+        );
         let state = status.as_ref().map(|status| status.state);
         if state != Some(State::Playing) {
             ui.painter()
@@ -13805,6 +14013,13 @@ fn video_note(
                     .circle_filled(center, picture.width() / 2.0, palette.surface);
             }
         }
+        censor_media_circle(
+            ui,
+            center,
+            picture.width() / 2.0,
+            &message.id,
+            response.hovered() || response.has_focus(),
+        );
         let state = status.as_ref().map(|status| status.state);
         let ring = NOTE_SIDE / 2.0 - 2.0;
         if let Some(status) = &status {

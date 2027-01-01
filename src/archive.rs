@@ -388,7 +388,11 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chats", "read_only", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "forwarded", "INTEGER NOT NULL DEFAULT 0"),
     // Anti-delete: the sender deleted it for everyone and this copy was kept.
-    ("messages", "revoked_by_sender", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "messages",
+        "revoked_by_sender",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     ("messages", "delivered_at", "INTEGER"),
     ("messages", "read_at", "INTEGER"),
     ("chats", "read_through", "INTEGER"),
@@ -435,6 +439,10 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
         "is_default_sub_group",
         "INTEGER NOT NULL DEFAULT 0",
     ),
+    // A channel post's server-assigned id, the cursor older channel history
+    // is paged by. NULL for every other message, and for channel posts filed
+    // before it was kept.
+    ("messages", "server_id", "INTEGER"),
 ];
 
 /// The chat WhatsApp sends status updates in, under which the archive keeps
@@ -1205,6 +1213,50 @@ impl Archive {
             .unwrap_or(false))
     }
 
+    /// Records a channel post's server-assigned id on its row, so older
+    /// channel history can be paged from the oldest one held. A post the
+    /// archive does not hold (deleted here, or never filed) records nothing.
+    pub fn set_server_id(&self, chat: &str, id: &str, server_id: u64) -> Result<()> {
+        let Ok(server_id) = i64::try_from(server_id) else {
+            return Ok(());
+        };
+        self.connection.execute(
+            "UPDATE messages SET server_id = ?3 WHERE chat = ?1 AND id = ?2",
+            params![chat, id, server_id],
+        )?;
+        Ok(())
+    }
+
+    /// One channel post's server id, when it was kept.
+    pub fn server_id(&self, chat: &str, id: &str) -> Result<Option<u64>> {
+        let server_id: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT server_id FROM messages WHERE chat = ?1 AND id = ?2",
+                params![chat, id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(server_id.and_then(|server_id| u64::try_from(server_id).ok()))
+    }
+
+    /// The oldest channel post's server id held for `chat`: the cursor the
+    /// next older page is asked before. `None` when no post carries one yet,
+    /// as in an archive from before they were kept.
+    pub fn oldest_server_id(&self, chat: &str) -> Result<Option<u64>> {
+        let oldest: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT MIN(server_id) FROM messages WHERE chat = ?1",
+                params![chat],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(oldest.and_then(|server_id| u64::try_from(server_id).ok()))
+    }
+
     /// Renames a chat. Returns whether that renamed something in the cached
     /// communities too.
     pub fn rename_chat(&self, id: &str, name: &str) -> Result<bool> {
@@ -1690,13 +1742,7 @@ impl Archive {
 
     /// Keeps the download keys of a photo's or video's HD copy, filed for
     /// its standard-quality parent so a download can take the full file.
-    pub fn put_hd_copy(
-        &self,
-        chat: &str,
-        parent: &str,
-        sender: &str,
-        raw: &[u8],
-    ) -> Result<()> {
+    pub fn put_hd_copy(&self, chat: &str, parent: &str, sender: &str, raw: &[u8]) -> Result<()> {
         if self.message_gone(chat, parent)? {
             return Ok(());
         }
@@ -5832,6 +5878,33 @@ pub(crate) mod tests {
         );
     }
 
+    /// An archive from before channel server ids were kept migrates with
+    /// none, and the oldest one recorded is the paging cursor.
+    #[test]
+    fn channel_server_ids_migrate_and_give_the_oldest() {
+        let connection = Connection::open_in_memory().expect("opens");
+        connection.execute_batch(SCHEMA).expect("the older schema");
+        let archive = Archive::prepare(connection).expect("the migration adds the column");
+        let channel = "1@newsletter";
+        archive.ensure_chat(channel, "News").unwrap();
+        assert_eq!(archive.oldest_server_id(channel).unwrap(), None);
+        for (id, at) in [("newer", 200), ("older", 100)] {
+            archive
+                .insert_message(&message(channel, id, at, false), None)
+                .unwrap();
+        }
+        archive.set_server_id(channel, "newer", 42).unwrap();
+        archive.set_server_id(channel, "older", 7).unwrap();
+        // A post the archive does not hold records nothing.
+        archive.set_server_id(channel, "gone", 1).unwrap();
+        assert_eq!(archive.oldest_server_id(channel).unwrap(), Some(7));
+        assert_eq!(
+            archive.oldest_server_id("2@newsletter").unwrap(),
+            None,
+            "another channel's cursor is its own"
+        );
+    }
+
     #[test]
     fn group_info_is_kept() {
         let archive = Archive::in_memory().expect("opens");
@@ -8271,7 +8344,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         };
         archive.put_status(&status).expect("stored");
         archive.mark_status_viewed("status-1").expect("viewed");
@@ -8329,7 +8402,7 @@ pub(crate) mod tests {
             background: None,
             viewed: false,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         };
         archive.put_status(&status).expect("stored");
         let clip = std::path::Path::new("/cache/status-video.mp4");
@@ -8376,11 +8449,18 @@ pub(crate) mod tests {
                 .expect("stored");
         }
         archive
-            .repair_own_statuses("628@s.whatsapp.net", Some("628@s.whatsapp.net"), Some("999@lid"))
+            .repair_own_statuses(
+                "628@s.whatsapp.net",
+                Some("628@s.whatsapp.net"),
+                Some("999@lid"),
+            )
             .expect("repaired");
         for id in ["own-lid", "own-bare"] {
             let stored = archive.status(id).expect("read").expect("there");
-            assert!(stored.from_me && stored.sender == "628@s.whatsapp.net", "{id}");
+            assert!(
+                stored.from_me && stored.sender == "628@s.whatsapp.net",
+                "{id}"
+            );
         }
         let theirs = archive.status("theirs").expect("read").expect("there");
         assert!(!theirs.from_me);
@@ -8402,7 +8482,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
-            viewers: Vec::new(),
+                viewers: Vec::new(),
             })
             .expect("stored");
         archive.clear().expect("cleared");
@@ -8425,7 +8505,7 @@ pub(crate) mod tests {
                 background: None,
                 viewed: false,
                 download_failed: false,
-            viewers: Vec::new(),
+                viewers: Vec::new(),
             })
             .expect("stored");
         archive.put_lid("42", "15550000001").expect("mapped");

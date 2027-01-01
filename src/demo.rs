@@ -1068,6 +1068,7 @@ pub fn populate(app: &mut App) {
         Presence {
             online: true,
             last_seen: None,
+            at: std::time::Instant::now(),
         },
     );
     app.open_chat = Some(ada.to_owned());
@@ -2158,7 +2159,7 @@ fn statuses_sample(app: &mut App) {
             background: Some(BACKGROUNDS[(minutes as usize) % BACKGROUNDS.len()]),
             viewed,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         }
     };
     let picture = |path: Option<std::path::PathBuf>, caption: Option<&str>| {
@@ -2252,7 +2253,7 @@ fn rtl_statuses_sample(app: &mut App) {
         background: Some(crate::ui::updates::BACKGROUNDS[2]),
         viewed: false,
         download_failed: false,
-    viewers: Vec::new(),
+        viewers: Vec::new(),
     };
     app.statuses.retain(|status| status.sender != SAMPLES[3].id);
     app.statuses
@@ -14622,6 +14623,7 @@ mod tests {
             crate::app::Presence {
                 online: false,
                 last_seen: Some(seen),
+                at: std::time::Instant::now(),
             },
         );
         let ctx = egui::Context::default();

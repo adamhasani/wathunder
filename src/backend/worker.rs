@@ -45,6 +45,7 @@ mod bot_replies;
 mod calls;
 #[cfg(test)]
 mod catch_up_bench;
+mod channel_history;
 mod channel_pictures;
 mod chat_export;
 mod contact_names;
@@ -1538,6 +1539,8 @@ pub async fn run(
         presence_refresh_pending: false,
         presence_generation: 0,
         channel_list_generation: 0,
+        channel_history: Default::default(),
+        filing_channel_history: false,
         pending_older: HashMap::new(),
         older_warned: HashSet::new(),
         phone_silence_shown: false,
@@ -2315,6 +2318,13 @@ struct Worker {
     /// Bumped by each connection's followed-channel query, so the answer of
     /// an earlier one cannot rename or drop channels after a newer one.
     channel_list_generation: u64,
+    /// Older channel pages in flight, and the cursor each channel's next
+    /// page is asked before.
+    channel_history: channel_history::State,
+    /// An older channel page is being filed: its posts are history the
+    /// reader scrolled back for, not arrivals, so they neither bump the
+    /// unread count nor notify.
+    filing_channel_history: bool,
     /// Pending phone-history requests by chat.
     pending_older: HashMap<ChatId, OlderRequest>,
     /// Chats already told that the phone did not answer; cleared when the
@@ -4440,6 +4450,11 @@ impl Worker {
                 for chat in chats {
                     self.subscribe_presence(chat);
                 }
+                // Asks made while the window was away waited for this
+                // announcement (`subscribe_presence_asking`).
+                for chat in std::mem::take(&mut self.presence_waiting) {
+                    self.subscribe_presence(chat);
+                }
             }
         }
     }
@@ -5412,7 +5427,6 @@ impl Worker {
                 self.recover_first_names();
                 self.ask_bot_names();
                 self.sync_profiles();
-                self.subscribe_recent_presence();
                 self.recover_stars();
                 self.wasa_bot_failure_resynced = false;
                 self.wasa_replayed_connection = false;
@@ -5439,6 +5453,14 @@ impl Worker {
                     for chat in std::mem::take(&mut self.presence_waiting) {
                         self.subscribe_presence(chat);
                     }
+                    // Recent chats are asked only now: before the reset
+                    // above, a reconnect inside the throttle window asked
+                    // nothing at all (the old asks still counted), and the
+                    // asks that did go out raced the `available` this
+                    // connection had not sent yet, which WhatsApp holds
+                    // presence answers back for. Each subscribe still
+                    // announces first while `online_sent` is unconfirmed.
+                    self.subscribe_recent_presence();
                     spawn_pin_limit_check(client.clone(), self.events.clone(), self.waker.clone());
                     spawn_calling_gate_log(client.clone());
                     let channels = self.commands.clone();
@@ -5495,21 +5517,26 @@ impl Worker {
                                     let Ok(jid) = chat.parse::<Jid>() else {
                                         continue;
                                     };
-                                    match followed.newsletter().get_messages(jid, 50, None).await {
+                                    match followed
+                                        .newsletter()
+                                        .get_messages(jid, channel_history::CHANNEL_BATCH, None)
+                                        .await
+                                    {
                                         Ok(posts) => {
-                                            let messages = posts
-                                                .into_iter()
-                                                .filter_map(|post| {
-                                                    Some((
-                                                        post.message_id?.to_string(),
-                                                        post.timestamp as i64,
-                                                        post.is_sender,
-                                                        post.message?,
-                                                    ))
-                                                })
-                                                .collect();
-                                            let _ = channels
-                                                .send(Command::ChannelHistory { chat, messages });
+                                            let (messages, fetched, oldest_server_id) =
+                                                channel_history::page(posts);
+                                            let _ = channels.send(Command::ChannelHistory(
+                                                super::ChannelPage {
+                                                    session,
+                                                    chat,
+                                                    messages,
+                                                    fetched,
+                                                    oldest_server_id,
+                                                    older: false,
+                                                    silent: true,
+                                                    before: None,
+                                                },
+                                            ));
                                         }
                                         Err(error) => {
                                             log::debug!("channel posts not fetched: {error}");
@@ -6163,6 +6190,7 @@ impl Worker {
         self.older_ids_match = false;
         self.forward_queue = None;
         self.pending_older.clear();
+        self.channel_history.reset_session();
         // No phone is linked to be silent any more.
         self.retract_phone_silence();
         self.pending_avatars.clear();
@@ -7216,6 +7244,13 @@ impl Worker {
             push_name.as_deref(),
             poll_baseline,
         );
+        // A channel post's server id is the cursor older pages are asked
+        // before; a live post carries it on its envelope.
+        if chat.ends_with("@newsletter")
+            && let Some(server_id) = info.newsletter_server_id
+        {
+            let _ = self.archive.set_server_id(&chat, &id, server_id);
+        }
         if sent_elsewhere {
             self.settle_early_receipts(&chat, &id);
         }
@@ -8047,6 +8082,7 @@ impl Worker {
         // The phone may have read it, and reacted, before it reached us.
         let read_on_phone = self.settle_early_events(&chat, &message.id);
         let unread = is_new
+            && !self.filing_channel_history
             && !message.from_me
             && !read_on_phone
             && self
@@ -8407,10 +8443,11 @@ impl Worker {
         for mut chat in parsed.chats {
             let id = self.canonical_str(&chat.id);
             if id == "status@broadcast" {
-                // The INITIAL_STATUS_V3 chunk carries the current status
-                // feed as this conversation; file it, do not drop it with
-                // the broadcast lists.
-                self.file_history_statuses(chat.messages);
+                // The current status feed, whether the chunk carried it
+                // as this conversation or in `status_v3_messages` (which
+                // `parse_history` wraps as this conversation); file it, do
+                // not drop it with the broadcast lists.
+                self.file_history_statuses(chat.messages, &chat.revoked);
                 continue;
             }
             if id.ends_with("@broadcast") {
@@ -9053,6 +9090,12 @@ impl Worker {
     /// `background` marks a prefetch request: it never moves the view and its
     /// failures stay quiet. Returns whether a request was sent.
     fn fetch_older(&mut self, chat: ChatId, explicit: bool, background: bool) -> bool {
+        // A channel's older posts live on the server, not the phone: page
+        // them by server id instead of asking the phone for a chat it does
+        // not hold history for.
+        if chat.ends_with("@newsletter") {
+            return self.fetch_channel_older(chat, background);
+        }
         if let Some(request) = self.pending_older.get_mut(&chat) {
             // The reader scrolled up while an automatic request was waiting.
             request.explicit |= explicit;
@@ -9084,6 +9127,170 @@ impl Worker {
         self.request_history(chat, id, from_me, timestamp, explicit, background)
     }
 
+    /// Asks the server for the channel page before the oldest post held.
+    fn fetch_channel_older(&mut self, chat: ChatId, background: bool) -> bool {
+        let cursor = self.archive.oldest_server_id(&chat).ok().flatten();
+        let boundary = self
+            .archive
+            .oldest(&chat)
+            .ok()
+            .flatten()
+            .map(|oldest| (oldest.timestamp, oldest.id));
+        self.fetch_channel_page(chat, background, cursor, boundary, false)
+    }
+
+    /// Asks the server for one channel page before `cursor` (exactly, when
+    /// `exact`, as a reload above one chosen post asks; otherwise the
+    /// oldest cursor remembered may be older still). Returns whether a
+    /// request was sent. The answer files through
+    /// `Command::ChannelHistory`, which ends the reader's wait as a phone
+    /// page does; a failure answers `ChannelHistoryFailed` instead, so the
+    /// spinner never waits on a request nobody will complete.
+    fn fetch_channel_page(
+        &mut self,
+        chat: ChatId,
+        background: bool,
+        cursor: Option<u64>,
+        boundary: Option<super::PageKey>,
+        exact: bool,
+    ) -> bool {
+        let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            // Offline requests retry after reconnection; the banner shows state.
+            if !background {
+                self.emit(Event::OlderFetched {
+                    chat,
+                    more: true,
+                    silent: false,
+                });
+            }
+            return false;
+        };
+        let begun = if exact {
+            self.channel_history.begin_before(&chat, cursor)
+        } else {
+            self.channel_history.begin(&chat, cursor)
+        };
+        let Some(before) = begun else {
+            // A page is already on its way; its answer is this ask's too.
+            return false;
+        };
+        let commands = self.commands.clone();
+        let session = self.account_session;
+        tokio::spawn(async move {
+            match client
+                .newsletter()
+                .get_messages(jid, channel_history::CHANNEL_BATCH, before)
+                .await
+            {
+                Ok(posts) => {
+                    let (messages, fetched, oldest_server_id) = channel_history::page(posts);
+                    let _ = commands.send(Command::ChannelHistory(super::ChannelPage {
+                        session,
+                        chat,
+                        messages,
+                        fetched,
+                        oldest_server_id,
+                        older: true,
+                        silent: background,
+                        before: boundary,
+                    }));
+                }
+                Err(error) => {
+                    log::debug!("older channel posts not fetched: {error}");
+                    let _ = commands.send(Command::ChannelHistoryFailed {
+                        session,
+                        chat,
+                        silent: background,
+                    });
+                }
+            }
+        });
+        true
+    }
+
+    /// Files a channel page the server sent. The recent page fetched on
+    /// connecting only seeds the archive and the paging cursor; an older
+    /// page also hands the reader what landed above the oldest post they
+    /// had, and ends their wait as a phone page does.
+    fn channel_history_page(&mut self, page: super::ChannelPage) {
+        let super::ChannelPage {
+            session,
+            chat,
+            messages,
+            fetched,
+            oldest_server_id,
+            older,
+            silent,
+            before: boundary,
+        } = page;
+        if session != self.account_session {
+            return;
+        }
+        let Ok(jid) = chat.parse::<Jid>() else {
+            if older {
+                self.channel_history.fail(&chat);
+                self.emit(Event::OlderFetched {
+                    chat,
+                    more: true,
+                    silent,
+                });
+            }
+            return;
+        };
+        self.filing_channel_history = older;
+        for (id, at, from_me, server_id, message) in messages {
+            let info = MessageInfo {
+                id: id.clone().into(),
+                newsletter_server_id: Some(server_id),
+                source: MessageSource {
+                    chat: jid.clone(),
+                    sender: jid.clone(),
+                    is_from_me: from_me,
+                    ..Default::default()
+                },
+                timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap_or_default(),
+                ..Default::default()
+            };
+            self.ingest(&Arc::new(message), &info);
+            // Ingest files the post; its server id is kept even when the
+            // post was already held, so a page that repeats the boundary
+            // still teaches the archive the cursor.
+            let _ = self.archive.set_server_id(&chat, &id, server_id);
+        }
+        self.filing_channel_history = false;
+        self.emit_chat(&chat);
+        if !older {
+            self.channel_history.note(&chat, oldest_server_id);
+            return;
+        }
+        let more = self
+            .channel_history
+            .finish(&chat, fetched, oldest_server_id);
+        if !silent {
+            match self.archive.messages(
+                &chat,
+                boundary
+                    .as_ref()
+                    .map(|(before_time, before_id)| (*before_time, before_id.as_str())),
+                500,
+            ) {
+                Ok(mut messages) => {
+                    for message in &mut messages {
+                        self.polish(message);
+                    }
+                    self.emit(Event::Messages {
+                        chat: chat.clone(),
+                        messages,
+                        older: true,
+                        complete: false,
+                    });
+                }
+                Err(error) => log::warn!("could not read older channel posts: {error}"),
+            }
+        }
+        self.emit(Event::OlderFetched { chat, more, silent });
+    }
+
     fn reload_history(&mut self, chat: ChatId, message: String) {
         if let Some(request) = self.pending_older.get(&chat) {
             if !request.background {
@@ -9108,6 +9315,16 @@ impl Worker {
             ));
             return;
         };
+        // A channel's gap is repaired from the server, before the chosen
+        // post's own server id when it is known.
+        if chat.ends_with("@newsletter") {
+            let anchor_server_id = self.archive.server_id(&chat, &anchor.id).ok().flatten();
+            let cursor =
+                anchor_server_id.or_else(|| self.archive.oldest_server_id(&chat).ok().flatten());
+            let boundary = Some((anchor.timestamp, anchor.id));
+            self.fetch_channel_page(chat, false, cursor, boundary, anchor_server_id.is_some());
+            return;
+        }
         // This repairs gaps inside existing history, even when the phone has
         // already told us there is nothing before the start of the chat.
         self.older_warned.remove(&chat);
@@ -9618,6 +9835,13 @@ impl Worker {
                 }
             }
             Command::Composing { chat, composing } => {
+                // Writing to a bot is when its composing state is about
+                // to matter: ask for its presence again, unthrottled, so
+                // the subscription is fresh on this connection before the
+                // prompt goes out and the bot starts answering.
+                if composing && crate::model::is_bot(&chat) {
+                    self.subscribe_presence_asking(chat.clone(), true);
+                }
                 let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
                     return;
                 };
@@ -9972,8 +10196,9 @@ impl Worker {
                 generation,
                 names,
                 personas,
+                abouts,
                 failed,
-            } => self.bot_names(generation, names, personas, failed),
+            } => self.bot_names(generation, names, personas, abouts, failed),
             Command::MuseName {
                 generation,
                 id,
@@ -10531,7 +10756,10 @@ impl Worker {
                         .set_title(crate::i18n::gettext(locale, "Make a sticker"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Pictures"),
-                            &["png", "jpg", "jpeg", "webp", "gif"],
+                            &[
+                                "png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "m4v", "webm",
+                                "mkv", "3gp", "avi",
+                            ],
                         )
                         .pick_file()
                     {
@@ -11455,25 +11683,20 @@ impl Worker {
                 }
             }
             Command::ChannelPictures(list) => self.channel_pictures_listed(list),
-            Command::ChannelHistory { chat, messages } => {
-                let Ok(jid) = chat.parse::<Jid>() else {
-                    return;
-                };
-                for (id, at, from_me, message) in messages {
-                    let info = MessageInfo {
-                        id: id.into(),
-                        source: MessageSource {
-                            chat: jid.clone(),
-                            sender: jid.clone(),
-                            is_from_me: from_me,
-                            ..Default::default()
-                        },
-                        timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap_or_default(),
-                        ..Default::default()
-                    };
-                    self.ingest(&Arc::new(message), &info);
+            Command::ChannelHistory(page) => self.channel_history_page(page),
+            Command::ChannelHistoryFailed {
+                session,
+                chat,
+                silent,
+            } => {
+                if session == self.account_session {
+                    self.channel_history.fail(&chat);
+                    self.emit(Event::OlderFetched {
+                        chat,
+                        more: true,
+                        silent,
+                    });
                 }
-                self.emit_chat(&chat);
             }
             Command::SetFavorite(chat, favorite) => self.set_favorite_chat(&chat, favorite),
             Command::FavoritesSent {
@@ -13232,9 +13455,26 @@ impl Worker {
     /// the ones that were sent. A contact who hides their last seen simply
     /// never answers with one, and the header stays empty.
     fn subscribe_presence(&mut self, chat: ChatId) {
+        self.subscribe_presence_asking(chat, false);
+    }
+
+    /// As `subscribe_presence`, but a `forced` ask ignores the throttle:
+    /// writing to a bot is the moment its composing state is about to
+    /// matter, and a subscription asked for while we were unavailable (or
+    /// on a connection since replaced) may never have registered.
+    fn subscribe_presence_asking(&mut self, chat: ChatId, forced: bool) {
         let Some(jid) = Self::jid_of(&chat) else {
             return;
         };
+        // WhatsApp holds presence and chatstate back from a device that
+        // has not announced `available` (Baileys and whatsmeow both say
+        // to mark yourself online first), so an ask made while the window
+        // is away waits for the announcement instead of going out to be
+        // ignored; `presence_sent` drains the waiting set then.
+        if !self.online_wanted {
+            self.presence_waiting.insert(chat);
+            return;
+        }
         let Some(client) = self
             .client
             .clone()
@@ -13251,10 +13491,11 @@ impl Worker {
             // it back): opening the chat asks again soon, not in a minute.
             Duration::from_secs(10)
         };
-        if self
-            .presence_asked
-            .get(&chat)
-            .is_some_and(|at| now.duration_since(*at) < throttle)
+        if !forced
+            && self
+                .presence_asked
+                .get(&chat)
+                .is_some_and(|at| now.duration_since(*at) < throttle)
         {
             return;
         }
@@ -18855,7 +19096,7 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         };
         chats.push(parse_conversation(conversation));
     }
-    let remainder = stream.remainder().map_err(|error| error.to_string())?;
+    let mut remainder = stream.remainder().map_err(|error| error.to_string())?;
     let push_names = remainder
         .pushnames
         .iter()
@@ -18866,12 +19107,39 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         .iter()
         .filter_map(|entry| Some((entry.lid_jid.clone()?, entry.pn_jid.clone()?)))
         .collect();
+    // The status feed does not ride in `conversations`: INITIAL_STATUS_V3
+    // (and an on-demand answer for status@broadcast) carries it in the
+    // top-level `status_v3_messages`, which the stream leaves in this
+    // remainder. Dropping it left Updates without every post made while
+    // this device was away, our own included, however often the feed was
+    // asked for. Wrapped as the status conversation, the posts parse and
+    // file exactly like a conversation-carried feed.
+    if !remainder.status_v3_messages.is_empty() {
+        let messages = std::mem::take(&mut remainder.status_v3_messages);
+        chats.push(parse_conversation(status_v3_conversation(messages)));
+    }
     Ok(ParsedHistory {
         chats,
         push_names,
         lids,
         stickers: remainder.recent_stickers,
     })
+}
+
+/// The status posts a chunk carried in `status_v3_messages`, as the
+/// status@broadcast conversation `file_history` files into Updates.
+fn status_v3_conversation(messages: Vec<wa::WebMessageInfo>) -> wa::Conversation {
+    let mut conversation = wa::Conversation::default();
+    conversation.id = "status@broadcast".to_owned();
+    conversation.messages = messages
+        .into_iter()
+        .map(|info| {
+            let mut entry = wa::HistorySyncMsg::default();
+            entry.message = MessageField::some(info);
+            entry
+        })
+        .collect();
+    conversation
 }
 
 /// Gives a history row opened from an encrypted edit the edited body, as a
@@ -19545,6 +19813,47 @@ mod tests {
         for sync_type in [1, 4, 5, ON_DEMAND, 9, 7, -1] {
             assert!(!loads_chat_history(sync_type), "{sync_type}");
         }
+    }
+
+    /// The INITIAL_STATUS_V3 feed rides in the chunk's top-level
+    /// `status_v3_messages`, not in a conversation. Wrapped as the status
+    /// conversation it parses into the posts `file_history_statuses`
+    /// files, our own (posted from the phone while this device was away)
+    /// included; unwrapped, it was dropped with the remainder and
+    /// "My status" stayed empty.
+    #[test]
+    fn status_v3_messages_parse_as_the_status_feed() {
+        let post = |id: &str, from_me: bool, participant: &str, text: &str| {
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some("status@broadcast".into());
+            key.from_me = Some(from_me);
+            key.id = Some(id.into());
+            key.participant = Some(participant.into());
+            let mut body = wa::Message::default();
+            body.conversation = Some(text.into());
+            let mut info = wa::WebMessageInfo::default();
+            info.key = MessageField::some(key);
+            info.message = MessageField::some(body);
+            info.participant = Some(participant.into());
+            info.message_timestamp = Some(1_700_000_000);
+            info
+        };
+        let parsed = parse_conversation(status_v3_conversation(vec![
+            post("own", true, "628@s.whatsapp.net", "mine"),
+            post("theirs", false, "999@lid", "theirs"),
+        ]));
+        assert_eq!(parsed.id, "status@broadcast");
+        assert_eq!(parsed.messages.len(), 2);
+        let own = &parsed.messages[0];
+        assert!(own.from_me, "our phone-posted status is ours");
+        assert!(
+            matches!(&own.content, Content::Text { text, .. } if text == "mine"),
+            "its content survives: {:?}",
+            own.content
+        );
+        let theirs = &parsed.messages[1];
+        assert!(!theirs.from_me);
+        assert_eq!(theirs.sender.as_deref(), Some("999@lid"));
     }
 
     #[tokio::test]
@@ -22391,6 +22700,114 @@ mod tests {
         assert!(worker.archive.chat("unknown@newsletter").unwrap().is_none());
     }
 
+    /// Scrolling a channel to its top pages older posts from the server:
+    /// the page files above what the archive held, each post's server id
+    /// is kept as the next cursor, the reader is handed the page and told
+    /// whether more may follow, and history they scrolled back for does
+    /// not count as unread.
+    #[tokio::test]
+    async fn an_older_channel_page_files_above_the_archive_and_keeps_its_cursor() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        const CHANNEL: &str = "1@newsletter";
+        worker.archive.ensure_chat(CHANNEL, "News").unwrap();
+        let post = |id: &str, at: i64, server_id: u64| {
+            let mut body = wa::Message::default();
+            body.conversation = Some(format!("post {id}").into());
+            (id.to_owned(), at, false, server_id, body)
+        };
+        // The recent page fetched on connecting seeds the cursor.
+        worker
+            .handle_command(Command::ChannelHistory(super::ChannelPage {
+                session: worker.account_session,
+                chat: CHANNEL.into(),
+                messages: vec![post("newest", 1_700_000_100, 101)],
+                fetched: 50,
+                oldest_server_id: Some(101),
+                older: false,
+                silent: true,
+                before: None,
+            }))
+            .await;
+        assert_eq!(worker.archive.oldest_server_id(CHANNEL).unwrap(), Some(101));
+        while events.try_recv().is_ok() {}
+        // The reader scrolls up; the page before server id 101 lands.
+        assert_eq!(
+            worker.channel_history.begin(&CHANNEL.to_owned(), Some(101)),
+            Some(Some(101))
+        );
+        worker
+            .handle_command(Command::ChannelHistory(super::ChannelPage {
+                session: worker.account_session,
+                chat: CHANNEL.into(),
+                messages: vec![
+                    post("older", 1_700_000_000, 51),
+                    post("oldest", 1_699_999_900, 50),
+                ],
+                fetched: 50,
+                oldest_server_id: Some(50),
+                older: true,
+                silent: false,
+                before: Some((1_700_000_100, "newest".to_owned())),
+            }))
+            .await;
+        assert_eq!(worker.archive.oldest_server_id(CHANNEL).unwrap(), Some(50));
+        assert!(
+            worker.archive.message(CHANNEL, "older").unwrap().is_some(),
+            "the older post is filed"
+        );
+        assert_eq!(
+            worker.archive.chat(CHANNEL).unwrap().unwrap().unread,
+            1,
+            "the recent post counts unread; history scrolled back for does not add to it"
+        );
+        let mut page = None;
+        let mut fetched = None;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                Event::Messages {
+                    messages,
+                    older: true,
+                    ..
+                } => page = Some(messages),
+                Event::OlderFetched { more, silent, .. } => fetched = Some((more, silent)),
+                _ => {}
+            }
+        }
+        let page = page.expect("the reader is handed the older page");
+        assert_eq!(
+            page.iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["oldest", "older"],
+            "the page above the previous oldest, oldest first"
+        );
+        assert_eq!(fetched, Some((true, false)), "a full page: more may follow");
+        // A short page is the start of the channel.
+        assert_eq!(
+            worker.channel_history.begin(&CHANNEL.to_owned(), Some(50)),
+            Some(Some(50))
+        );
+        worker
+            .handle_command(Command::ChannelHistory(super::ChannelPage {
+                session: worker.account_session,
+                chat: CHANNEL.into(),
+                messages: vec![post("first", 1_699_999_800, 1)],
+                fetched: 1,
+                oldest_server_id: Some(1),
+                older: true,
+                silent: false,
+                before: Some((1_699_999_900, "oldest".to_owned())),
+            }))
+            .await;
+        let mut fetched = None;
+        while let Ok(event) = events.try_recv() {
+            if let Event::OlderFetched { more, .. } = event {
+                fetched = Some(more);
+            }
+        }
+        assert_eq!(fetched, Some(false), "a short page ends the asking");
+    }
+
     #[tokio::test]
     async fn channel_names_from_the_server_replace_the_bare_id_and_stay() {
         let (mut worker, _events, _, _) = receipt_tests::worker();
@@ -22933,8 +23350,16 @@ mod tests {
         assert!(worker.presence_waiting.contains(CHAT));
         assert!(!worker.presence_subscribed.contains(CHAT));
 
-        // Connected to the worker but not on the wire: the request fails.
+        // Connected, but the window is away: WhatsApp holds presence
+        // back from an unavailable device, so the ask waits for the
+        // `available` announcement instead of going out to be ignored.
         worker.status = LinkStatus::Connected;
+        worker.load_chat(CHAT.into(), None);
+        assert!(worker.presence_waiting.contains(CHAT));
+        assert!(!worker.presence_subscribed.contains(CHAT));
+
+        // Connected to the worker but not on the wire: the request fails.
+        worker.online_wanted = true;
         worker.load_chat(CHAT.into(), None);
         assert!(worker.presence_subscribed.contains(CHAT));
         worker.presence_waiting.clear();
@@ -27363,6 +27788,8 @@ mod receipt_tests {
             presence_refresh_pending: false,
             presence_generation: 0,
             channel_list_generation: 0,
+            channel_history: Default::default(),
+            filing_channel_history: false,
             pending_older: HashMap::new(),
             older_warned: HashSet::new(),
             phone_silence_shown: false,

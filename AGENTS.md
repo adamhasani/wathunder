@@ -748,7 +748,12 @@ protocol. These notes are for coding agents and new contributors.
   reconnects. Poll vote recovery asks for history whatever the setting says,
   but once per poll with it off (see the polls note). A chunk saying nothing more
   remains on the phone sets `chats.history_start`, and that chat is not
-  asked again.
+  asked again. Channels are the exception: their older posts page from
+  the server (`newsletter().get_messages` before the oldest held post's
+  server id, kept in `messages.server_id`; `worker/channel_history.rs`),
+  never the phone, and a short channel asks on its own whatever the
+  setting says, since no phone is woken. A short or empty page is the
+  channel's start for the session; it is not written to `history_start`.
   `ReloadHistory` requests before a selected archived message to repair gaps
   inside existing history, even after reaching the chat's start. History keeps
   edited snapshots under the protocol target id, even when the outer envelope

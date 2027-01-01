@@ -168,6 +168,37 @@ mod tests {
 /// Oldest loaded message timestamp and id used as a page boundary.
 pub type PageKey = (i64, String);
 
+/// A page of a followed channel's posts, fetched from the server so a
+/// channel history sync never carried still has content. Each post carries
+/// its server id, the cursor older pages are asked before. `fetched` counts
+/// every post the server sent, including ones too empty to file (a
+/// revocation), since a short page is how the start of the channel shows.
+/// `older` marks a page the reader scrolled up for, as opposed to the
+/// recent posts fetched on connecting.
+#[derive(Debug)]
+pub struct ChannelPage {
+    /// The account session that asked, so a page that lands after a logout
+    /// files nothing in the account linked next.
+    pub session: u64,
+    pub chat: ChatId,
+    pub messages: Vec<(
+        String,
+        i64,
+        bool,
+        u64,
+        whatsapp_rust::waproto::whatsapp::Message,
+    )>,
+    pub fetched: usize,
+    pub oldest_server_id: Option<u64>,
+    pub older: bool,
+    /// A background page: it fills the archive without moving the view.
+    pub silent: bool,
+    /// The archived post the page was asked above, so the reader is handed
+    /// what landed above it. `None` for the recent page, and for an older
+    /// page asked of a channel nothing is held of.
+    pub before: Option<PageKey>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CreatedPoll {
     pub id: String,
@@ -1582,11 +1613,13 @@ pub enum Command {
     /// Internal: the pictures of followed channels, or `None` when the list
     /// could not be read.
     ChannelPictures(Option<Vec<(ChatId, ChannelPicture)>>),
-    /// Internal: a followed channel's recent posts, fetched from the
-    /// server so a channel history sync never carried still has content.
-    ChannelHistory {
+    /// Internal: a page of a followed channel's posts from the server.
+    ChannelHistory(ChannelPage),
+    /// Internal: an older channel page the server did not answer.
+    ChannelHistoryFailed {
+        session: u64,
         chat: ChatId,
-        messages: Vec<(String, i64, bool, whatsapp_rust::waproto::whatsapp::Message)>,
+        silent: bool,
     },
     /// Looks up the group behind an invite code without joining.
     PreviewInvite(crate::model::InviteTarget),

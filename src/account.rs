@@ -202,6 +202,14 @@ pub struct Account {
     /// A picked video for the status composer, instead of a picture.
     pub status_video: Option<PathBuf>,
     pub status_caption: String,
+    /// The synced status audience; `None` until it reaches this device.
+    pub status_audience: Option<crate::model::StatusAudience>,
+    /// Whether the audience picker is open over the composer, with its
+    /// draft mode, picked people and search text.
+    pub status_audience_open: bool,
+    pub status_audience_draft: crate::model::StatusAudience,
+    pub status_audience_search: String,
+    pub status_audience_saving: bool,
     /// The post in flight, by its attempt number, with the draft it carries:
     /// kept until its answer, so a failed post leaves the draft to retry and
     /// a late answer to an older attempt changes nothing.
@@ -382,6 +390,11 @@ impl Account {
             status_image: None,
             status_video: None,
             status_caption: String::new(),
+            status_audience: None,
+            status_audience_open: false,
+            status_audience_draft: Default::default(),
+            status_audience_search: String::new(),
+            status_audience_saving: false,
             status_posting: None,
             status_attempt: 0,
             status_pick_token: 0,

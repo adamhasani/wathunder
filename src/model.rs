@@ -2718,6 +2718,48 @@ pub enum Page {
     Wallpaper,
 }
 
+/// Who may see our status updates, as the phone's status privacy names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusAudienceMode {
+    /// All saved contacts.
+    #[default]
+    Contacts,
+    /// Saved contacts except `user_jids`.
+    Except,
+    /// Only `user_jids`.
+    OnlyShare,
+    /// The close-friends list among `lists`.
+    CloseFriends,
+    /// A selected custom list among `lists`.
+    CustomList,
+}
+
+/// One named status audience list (close friends or a custom list).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusAudienceList {
+    pub id: String,
+    pub name: String,
+    pub emoji: Option<String>,
+    pub members: Vec<ChatId>,
+    pub selected: bool,
+}
+
+/// The account's status audience setting, synced with the phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusAudience {
+    pub mode: StatusAudienceMode,
+    /// Excluded people in Except mode, included people in OnlyShare mode.
+    pub user_jids: Vec<ChatId>,
+    pub lists: Vec<StatusAudienceList>,
+}
+
+impl StatusAudience {
+    /// The close-friends list, when the phone has made one.
+    pub fn close_friends(&self) -> Option<&StatusAudienceList> {
+        self.lists.iter().find(|list| list.id == "close_friends")
+    }
+}
+
 /// One status update in the account's status feed. Statuses live for 24
 /// hours after they are posted; the worker prunes the ones past that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -4076,6 +4118,8 @@ pub enum Action {
     PreviousStatus,
     /// Opens the status composer, or closes it.
     ComposeStatus,
+    /// Saves a new status audience and syncs it to the phone.
+    SetStatusAudience(StatusAudience),
     /// Posts the composer's text status on its background.
     PostStatusText {
         text: String,

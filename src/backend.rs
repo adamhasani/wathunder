@@ -687,6 +687,13 @@ pub enum Command {
     },
     /// Reads the account's status updates for the Updates page.
     LoadStatuses,
+    /// Saves the status audience and syncs it to the phone (app-state).
+    SetStatusAudience(crate::model::StatusAudience),
+    /// Internal: a status audience sync finished, under `session`.
+    StatusAudienceSynced {
+        session: u64,
+        result: Result<crate::model::StatusAudience, String>,
+    },
     /// Posts a text status, painted on `background` (0xAARRGGBB). `attempt`
     /// comes back with the answer.
     SendStatusText {
@@ -2016,6 +2023,8 @@ pub enum Event {
     CallLogClearFailed,
     /// The account's status updates, newest first, for the Updates page.
     Statuses(Vec<StatusUpdate>),
+    /// The account's status audience, once synced; `None` until it arrives.
+    StatusAudience(Option<crate::model::StatusAudience>),
     /// Our status post `attempt` went out: its draft can go.
     StatusPosted {
         attempt: u64,

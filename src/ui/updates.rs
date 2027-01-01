@@ -10,7 +10,10 @@ use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Ve
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
 use crate::i18n::{Locale, gettext};
-use crate::model::{Action, ChatId, Content, STATUS_LIFE_SECS, StatusUpdate};
+use crate::model::{
+    Action, ChatId, Content, STATUS_LIFE_SECS, StatusAudience, StatusAudienceList,
+    StatusAudienceMode, StatusUpdate,
+};
 use crate::theme::{self, Icon, Palette};
 use crate::ui::widgets;
 
@@ -184,6 +187,11 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // Our own entry always shows, as on the phone, even before
+            // anything is posted: tapping it writes a status.
+            if !groups.iter().any(|group| group.ours()) {
+                my_status_row(app, ui, &mut actions);
+            }
             if groups.is_empty() && channels.is_empty() {
                 let (title, body) = if app.statuses_loaded {
                     (
@@ -409,11 +417,9 @@ fn channel_row(
     } else {
         String::new()
     };
-    let stamp_galley = ui.painter().bidi_layout_no_wrap(
-        stamp,
-        theme::regular(layout::STAMP_SIZE),
-        palette.dim,
-    );
+    let stamp_galley =
+        ui.painter()
+            .bidi_layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), palette.dim);
     let name_top = rect.top() + layout::NAME_TOP;
     ui.painter().galley(
         pos2(right - stamp_galley.size().x, name_top + 1.0),
@@ -443,7 +449,11 @@ fn channel_row(
         (right - left).max(0.0),
         1,
     )
-    .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), palette.secondary);
+    .paint(
+        ui,
+        pos2(left, rect.top() + layout::LINE_TOP),
+        palette.secondary,
+    );
 }
 
 /// The ring around a poster's picture: its width, and its gap to the picture.
@@ -643,10 +653,8 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         ui.add_space(GAP);
         let footer = 86.0;
         let room = ui.available_size();
-        let (card, _) = ui.allocate_exact_size(
-            vec2(room.x, (room.y - footer).max(120.0)),
-            Sense::hover(),
-        );
+        let (card, _) =
+            ui.allocate_exact_size(vec2(room.x, (room.y - footer).max(120.0)), Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
         post(app, ui, card, &status, &mut actions);
@@ -722,9 +730,7 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             let names: Vec<String> = viewers
                 .iter()
                 .take(12)
-                .map(|(viewer, _)| {
-                    app.display_name(viewer)
-                })
+                .map(|(viewer, _)| app.display_name(viewer))
                 .collect();
             if !names.is_empty() {
                 widgets::rich_text(
@@ -736,7 +742,13 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
             }
         } else {
             ui.horizontal(|ui| {
-                for emoji in ["\u{2764}\u{fe0f}", "\u{1f602}", "\u{1f62e}", "\u{1f622}", "\u{1f64f}"] {
+                for emoji in [
+                    "\u{2764}\u{fe0f}",
+                    "\u{1f602}",
+                    "\u{1f62e}",
+                    "\u{1f622}",
+                    "\u{1f64f}",
+                ] {
                     if ui.button(emoji).clicked() {
                         actions.push(Action::ReactStatus {
                             id: status.id.clone(),
@@ -757,8 +769,7 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
                         .desired_width((ui.available_width() - 90.0).max(80.0)),
                 );
                 let send = ui.button(gettext(locale, "Send").as_ref()).clicked()
-                    || (field.lost_focus()
-                        && ui.input(|input| input.key_pressed(Key::Enter)));
+                    || (field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
                 if send && !draft.trim().is_empty() {
                     actions.push(Action::ReplyStatus {
                         id: status.id.clone(),
@@ -1157,6 +1168,291 @@ fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
     }
 }
 
+/// "My status" with nothing posted yet: our picture, a plus, and a tap
+/// that opens the composer, as on the phone.
+fn my_status_row(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    use super::chats::row_layout as layout;
+    let palette = app.palette;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT), Sense::hover());
+    let response = ui
+        .interact(rect, egui::Id::unique("my-status-row"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        actions.push(Action::ComposeStatus);
+    }
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    if response.hovered() {
+        widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
+    }
+    let me = app.me.clone().unwrap_or_default();
+    let avatar_rect = Rect::from_center_size(
+        pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+        Vec2::splat(layout::AVATAR),
+    );
+    let picture = app.avatar(&me);
+    widgets::paint_avatar(
+        ui,
+        &palette,
+        avatar_rect,
+        app.me_name.as_deref().unwrap_or(""),
+        &me,
+        picture.as_deref(),
+    );
+    // The plus badge on the picture's corner, as on the phone.
+    let badge = pos2(avatar_rect.right() - 4.0, avatar_rect.bottom() - 4.0);
+    ui.painter().circle_filled(badge, 9.0, palette.accent);
+    ui.painter().text(
+        badge,
+        egui::Align2::CENTER_CENTER,
+        "+",
+        theme::semibold(13.0),
+        palette.on_accent,
+    );
+    let left = rect.left() + layout::TEXT_LEFT;
+    widgets::line(
+        ui,
+        gettext(app.locale, "My status").as_ref(),
+        theme::medium(layout::NAME_SIZE),
+        palette.text,
+        (rect.right() - layout::RIGHT_INSET - left).max(0.0),
+        1,
+    )
+    .paint(ui, pos2(left, rect.top() + layout::NAME_TOP), palette.text);
+    widgets::line(
+        ui,
+        gettext(app.locale, "Tap to add status update").as_ref(),
+        theme::regular(layout::LINE_SIZE),
+        palette.secondary,
+        (rect.right() - layout::RIGHT_INSET - left).max(0.0),
+        1,
+    )
+    .paint(
+        ui,
+        pos2(left, rect.top() + layout::LINE_TOP),
+        palette.secondary,
+    );
+}
+
+/// What the audience button in the composer says.
+fn audience_label(locale: Locale, audience: Option<&StatusAudience>) -> String {
+    let Some(audience) = audience else {
+        return gettext(locale, "Who can see my status").into_owned();
+    };
+    match audience.mode {
+        StatusAudienceMode::Contacts => gettext(locale, "My contacts").into_owned(),
+        StatusAudienceMode::Except => format!(
+            "{} ({})",
+            gettext(locale, "My contacts except…").as_ref(),
+            audience.user_jids.len()
+        ),
+        StatusAudienceMode::OnlyShare => format!(
+            "{} ({})",
+            gettext(locale, "Only share with…").as_ref(),
+            audience.user_jids.len()
+        ),
+        StatusAudienceMode::CloseFriends => format!(
+            "{} ({})",
+            gettext(locale, "Close friends").as_ref(),
+            audience
+                .close_friends()
+                .map_or(0, |list| list.members.len())
+        ),
+        StatusAudienceMode::CustomList => audience
+            .lists
+            .iter()
+            .find(|list| list.selected && list.id != "close_friends")
+            .map(|list| {
+                if list.name.is_empty() {
+                    gettext(locale, "Custom list").into_owned()
+                } else {
+                    list.name.clone()
+                }
+            })
+            .unwrap_or_else(|| gettext(locale, "Custom list").into_owned()),
+    }
+}
+
+/// The people the draft's current mode picks from, as a mutable list.
+fn draft_people(draft: &mut StatusAudience) -> Option<&mut Vec<ChatId>> {
+    match draft.mode {
+        StatusAudienceMode::Contacts => None,
+        StatusAudienceMode::Except | StatusAudienceMode::OnlyShare => Some(&mut draft.user_jids),
+        StatusAudienceMode::CloseFriends => {
+            if draft.close_friends().is_none() {
+                draft.lists.push(StatusAudienceList {
+                    id: "close_friends".into(),
+                    name: "Close friends".into(),
+                    emoji: Some("⭐".into()),
+                    members: Vec::new(),
+                    selected: false,
+                });
+            }
+            draft
+                .lists
+                .iter_mut()
+                .find(|list| list.id == "close_friends")
+                .map(|list| &mut list.members)
+        }
+        StatusAudienceMode::CustomList => draft
+            .lists
+            .iter_mut()
+            .find(|list| list.selected && list.id != "close_friends")
+            .map(|list| &mut list.members),
+    }
+}
+
+/// The audience picker over the composer: the phone's four choices, with
+/// the people each restricted choice names.
+fn audience_picker(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    if !app.status_audience_open {
+        return;
+    }
+    let locale = app.locale;
+    let mut open = true;
+    let mut close = false;
+    let mut save = false;
+    let mut draft = app.status_audience_draft.clone();
+    let mut search_text = app.status_audience_search.clone();
+    let saving = app.status_audience_saving;
+    let palette = app.palette;
+    egui::Window::new(gettext(locale, "Who can see my status").as_ref())
+        .collapsible(false)
+        .resizable(false)
+        .default_width(360.0)
+        .open(&mut open)
+        .show(ui.ctx(), |ui| {
+            let draft = &mut draft;
+            for (mode, label) in [
+                (StatusAudienceMode::Contacts, gettext(locale, "My contacts")),
+                (
+                    StatusAudienceMode::Except,
+                    gettext(locale, "My contacts except…"),
+                ),
+                (
+                    StatusAudienceMode::OnlyShare,
+                    gettext(locale, "Only share with…"),
+                ),
+                (
+                    StatusAudienceMode::CloseFriends,
+                    gettext(locale, "Close friends"),
+                ),
+            ] {
+                ui.radio_value(&mut draft.mode, mode, label.as_ref());
+            }
+            // A custom list the phone made can be picked as it is.
+            let custom: Vec<(String, String)> = draft
+                .lists
+                .iter()
+                .filter(|list| list.id != "close_friends")
+                .map(|list| (list.id.clone(), list.name.clone()))
+                .collect();
+            for (id, name) in custom {
+                let label = if name.is_empty() {
+                    gettext(locale, "Custom list").into_owned()
+                } else {
+                    name
+                };
+                let mut picked = draft.mode == StatusAudienceMode::CustomList
+                    && draft
+                        .lists
+                        .iter()
+                        .any(|list| list.id == id && list.selected);
+                if ui.radio(picked, label).clicked() {
+                    draft.mode = StatusAudienceMode::CustomList;
+                    for list in &mut draft.lists {
+                        if list.id != "close_friends" {
+                            list.selected = list.id == id;
+                        }
+                    }
+                    picked = true;
+                }
+                let _ = picked;
+            }
+            if draft.mode != StatusAudienceMode::Contacts {
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut search_text)
+                        .hint_text(gettext(locale, "Search contacts").as_ref())
+                        .desired_width(f32::INFINITY),
+                );
+                let search = search_text.to_lowercase();
+                let chosen: Vec<ChatId> = draft_people(draft).cloned().unwrap_or_default();
+                let mut people: Vec<(ChatId, String)> = app
+                    .contacts
+                    .values()
+                    .filter(|contact| contact.saved)
+                    .map(|contact| (contact.id.clone(), app.display_name(&contact.id)))
+                    .collect();
+                for id in &chosen {
+                    if !people.iter().any(|(known, _)| known == id) {
+                        people.push((id.clone(), app.display_name(id)));
+                    }
+                }
+                people.sort_by(|left, right| left.1.to_lowercase().cmp(&right.1.to_lowercase()));
+                people
+                    .retain(|(_, name)| search.is_empty() || name.to_lowercase().contains(&search));
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (id, name) in people {
+                            let mut checked = chosen.contains(&id);
+                            if ui.checkbox(&mut checked, name).changed()
+                                && let Some(list) = draft_people(draft)
+                            {
+                                if checked {
+                                    if !list.contains(&id) {
+                                        list.push(id);
+                                    }
+                                } else {
+                                    list.retain(|known| known != &id);
+                                }
+                            }
+                        }
+                    });
+            }
+            ui.separator();
+            let restricted_empty = matches!(
+                draft.mode,
+                StatusAudienceMode::OnlyShare
+                    | StatusAudienceMode::CloseFriends
+                    | StatusAudienceMode::CustomList
+            ) && draft_people(draft).is_none_or(|people| people.is_empty());
+            if restricted_empty {
+                widgets::rich_text(
+                    ui,
+                    gettext(locale, "Pick at least one person").as_ref(),
+                    theme::regular(12.5),
+                    palette.secondary,
+                );
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !restricted_empty && !saving,
+                        egui::Button::new(gettext(locale, "Save").as_ref()),
+                    )
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui.button(gettext(locale, "Cancel").as_ref()).clicked() {
+                    close = true;
+                }
+            });
+        });
+    app.status_audience_draft = draft;
+    app.status_audience_search = search_text;
+    if save {
+        actions.push(Action::SetStatusAudience(app.status_audience_draft.clone()));
+        app.status_audience_open = false;
+    } else if !open || close {
+        app.status_audience_open = false;
+    }
+}
+
 /// Where a new status is written: text on a background, or a picture with a
 /// caption, and the button that posts it.
 fn composer(app: &mut App, ui: &mut egui::Ui) {
@@ -1168,14 +1464,33 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
     let posting = app.status_posting.is_some();
     let mut actions = Vec::new();
     body(&palette, ui, |ui| {
-        let card_height = (ui.available_height() - GAP - CONTROLS).max(0.0);
+        let card_height = (ui.available_height() - GAP - CONTROLS - 44.0).max(0.0);
         let (card, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), card_height), Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
         ui.add_space(GAP);
+        // Who can see this status, as on the phone: tap to change it, and
+        // the change syncs to the phone.
+        let audience = audience_label(locale, app.status_audience.as_ref());
+        if ui
+            .add_sized(
+                [ui.available_width(), 36.0],
+                egui::Button::new(format!("👁 {audience}")),
+            )
+            .clicked()
+        {
+            app.status_audience_draft = app.status_audience.clone().unwrap_or_default();
+            app.status_audience_search.clear();
+            app.status_audience_open = true;
+        }
+        ui.add_space(GAP);
         let radius = egui::CornerRadius::same(CARD_RADIUS);
-        if let Some(path) = app.status_image.clone().or_else(|| app.status_video.clone()) {
+        if let Some(path) = app
+            .status_image
+            .clone()
+            .or_else(|| app.status_video.clone())
+        {
             let video = app.status_video.is_some();
             ui.painter().rect_filled(card, radius, palette.surface);
             let area = card.shrink(PAD);
@@ -1316,6 +1631,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
             },
         );
     });
+    audience_picker(app, ui, &mut actions);
     app.actions.extend(actions);
 }
 
@@ -1384,7 +1700,7 @@ mod tests {
             background: None,
             viewed,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         }
     }
 
@@ -1488,6 +1804,25 @@ mod tests {
             .insert(saved.into(), contact(saved, Some("New name")));
         assert_eq!(title(&app, saved), "New name");
         assert_eq!(app.statuses[0].sender_name.as_deref(), Some("Profile name"));
+    }
+
+    #[test]
+    fn close_friends_draft_makes_its_list() {
+        let mut draft = StatusAudience {
+            mode: StatusAudienceMode::CloseFriends,
+            ..Default::default()
+        };
+        draft_people(&mut draft)
+            .unwrap()
+            .push("ada@s.whatsapp.net".into());
+        assert_eq!(
+            draft.close_friends().unwrap().members,
+            ["ada@s.whatsapp.net"]
+        );
+        assert_eq!(
+            audience_label(Locale::English, Some(&draft)),
+            "Close friends (1)"
+        );
     }
 
     #[test]

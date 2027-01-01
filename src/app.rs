@@ -5143,6 +5143,10 @@ impl App {
                     self.status_index = position;
                 }
             }
+            Event::StatusAudience(audience) => {
+                self.status_audience = audience;
+                self.status_audience_saving = false;
+            }
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
                     && *posting == attempt
@@ -9863,6 +9867,10 @@ impl App {
                     text,
                     background,
                 });
+            }
+            Action::SetStatusAudience(audience) => {
+                self.status_audience_saving = true;
+                self.backend.send(Command::SetStatusAudience(audience));
             }
             Action::PickStatusImage => {
                 self.status_pick_token += 1;

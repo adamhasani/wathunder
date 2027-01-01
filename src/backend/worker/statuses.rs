@@ -10,7 +10,9 @@
 use super::*;
 
 use crate::archive::STATUS_CHAT;
-use crate::model::{STATUS_LIFE_SECS, StatusUpdate};
+use crate::model::{
+    STATUS_LIFE_SECS, StatusAudience, StatusAudienceList, StatusAudienceMode, StatusUpdate,
+};
 
 /// The file name a saved status gets: who posted it and when, so a folder
 /// of them sorts and reads well.
@@ -39,9 +41,10 @@ fn status_file_name(status: &StatusUpdate, extension: &str) -> String {
 fn unique_status_path(folder: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
     let path = std::path::Path::new(name);
-    let stem = path
-        .file_stem()
-        .map_or_else(|| name.to_owned(), |stem| stem.to_string_lossy().into_owned());
+    let stem = path.file_stem().map_or_else(
+        || name.to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
     let extension = path
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy()))
@@ -177,6 +180,124 @@ impl Worker {
         self.emit(Event::Statuses(statuses));
     }
 
+    /// The synced status audience in the window's terms, when it has
+    /// reached this device.
+    fn status_audience_model(&self) -> Option<StatusAudience> {
+        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+        let audience = self.client.as_ref()?.status().audience()?;
+        let mode = match audience.mode.and_then(|mode| mode.as_known())? {
+            Mode::CONTACTS => StatusAudienceMode::Contacts,
+            Mode::DENY_LIST => StatusAudienceMode::Except,
+            Mode::ALLOW_LIST => StatusAudienceMode::OnlyShare,
+            Mode::CLOSE_FRIENDS => StatusAudienceMode::CloseFriends,
+            Mode::CUSTOM_LIST => StatusAudienceMode::CustomList,
+            _ => return None,
+        };
+        let people = |ids: &[String]| {
+            ids.iter()
+                .filter_map(|id| id.parse::<Jid>().ok())
+                .filter(|jid| jid.is_pn() || jid.is_lid())
+                .map(|jid| self.canonical(&jid))
+                .collect::<Vec<_>>()
+        };
+        Some(StatusAudience {
+            mode,
+            user_jids: people(&audience.user_jid),
+            lists: audience
+                .custom_lists
+                .iter()
+                .map(|list| StatusAudienceList {
+                    id: list.list_id.clone().unwrap_or_default(),
+                    name: list.name.clone().unwrap_or_default(),
+                    emoji: list.emoji.clone(),
+                    members: people(&list.user_jid),
+                    selected: list.is_selected == Some(true),
+                })
+                .collect(),
+        })
+    }
+
+    pub(super) fn emit_status_audience(&self) {
+        self.emit(Event::StatusAudience(self.status_audience_model()));
+    }
+
+    /// Saves a new status audience and syncs it to the phone through the
+    /// `status_privacy` app-state action, starting from the synced value
+    /// so share flags and lists the picker did not touch survive.
+    pub(super) fn set_status_audience(&mut self, wanted: StatusAudience) {
+        use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+        let Some(client) = self.client.clone() else {
+            self.emit(Event::Error(
+                crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
+            ));
+            self.emit_status_audience();
+            return;
+        };
+        let current = client.status().audience();
+        let mut action = current.as_deref().cloned().unwrap_or_default();
+        action.mode = Some(
+            match wanted.mode {
+                StatusAudienceMode::Contacts => Mode::CONTACTS,
+                StatusAudienceMode::Except => Mode::DENY_LIST,
+                StatusAudienceMode::OnlyShare => Mode::ALLOW_LIST,
+                StatusAudienceMode::CloseFriends => Mode::CLOSE_FRIENDS,
+                StatusAudienceMode::CustomList => Mode::CUSTOM_LIST,
+            }
+            .into(),
+        );
+        action.user_jid = wanted.user_jids.clone();
+        // Lists the picker carried replace their synced selves; a list it
+        // never saw (made on the phone since) is kept, never deleted.
+        for list in &wanted.lists {
+            let mut entry = wa::sync_action_value::status_privacy_action::CustomList::default();
+            entry.list_id = Some(list.id.clone());
+            entry.name = (!list.name.is_empty()).then(|| list.name.clone());
+            entry.emoji = list.emoji.clone();
+            entry.is_selected = Some(list.selected);
+            entry.user_jid = list.members.clone();
+            match action
+                .custom_lists
+                .iter_mut()
+                .find(|known| known.list_id.as_deref() == Some(list.id.as_str()))
+            {
+                Some(known) => *known = entry,
+                None => action.custom_lists.push(entry),
+            }
+        }
+        if action.modes.is_empty() {
+            action.modes = vec![action.mode.unwrap()];
+        }
+        let mut value = wa::SyncActionValue::default();
+        value.status_privacy = MessageField::some(action);
+        value.timestamp = Some(jiff::Timestamp::now().as_millisecond());
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = client
+                .send_app_state_action(&whatsapp_rust::schemas::STATUS_PRIVACY, &[], &value)
+                .await
+                .map(|()| wanted)
+                .map_err(|error| error.to_string());
+            let _ = commands.send(Command::StatusAudienceSynced { session, result });
+        });
+    }
+
+    pub(super) fn status_audience_synced(&mut self, result: Result<StatusAudience, String>) {
+        match result {
+            Ok(audience) => {
+                log::info!("status audience synced to the phone");
+                self.emit(Event::StatusAudience(Some(audience)));
+            }
+            Err(error) => {
+                log::warn!("status audience not synced: {error}");
+                self.emit(Event::Error(
+                    crate::i18n::gettext(self.locale, "Could not save who can see your status")
+                        .into_owned(),
+                ));
+                self.emit_status_audience();
+            }
+        }
+    }
 
     /// Asks the phone for the current status feed on every connection.
     /// The INITIAL_STATUS_V3 chunk is not resent on an ordinary reconnect,
@@ -209,8 +330,7 @@ impl Worker {
     pub(super) fn file_history_statuses(&mut self, messages: Vec<ParsedMessage>) {
         let mut filed = false;
         for message in messages {
-            if message.revoked_by_sender
-                || self.archive.status_removed(&message.id).unwrap_or(true)
+            if message.revoked_by_sender || self.archive.status_removed(&message.id).unwrap_or(true)
             {
                 continue;
             }
@@ -264,7 +384,7 @@ impl Worker {
                 background,
                 viewed: from_me || message.status == Delivery::Read,
                 download_failed: false,
-            viewers: Vec::new(),
+                viewers: Vec::new(),
             };
             if let Err(error) = self.archive.put_status(&status) {
                 log::warn!("could not store a history status update: {error}");
@@ -354,7 +474,7 @@ impl Worker {
             background,
             viewed: from_me || seen_elsewhere,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store a status update: {error}");
@@ -564,7 +684,11 @@ impl Worker {
         let selected = |lists: &[wa::sync_action_value::status_privacy_action::CustomList]| {
             lists
                 .iter()
-                .filter(|list| list.is_selected == Some(true))
+                .filter(|list| match mode {
+                    // Close friends is its own list, never another selected one.
+                    Mode::CLOSE_FRIENDS => list.list_id.as_deref() == Some("close_friends"),
+                    _ => list.is_selected == Some(true),
+                })
                 .flat_map(|list| listed(&list.user_jid))
                 .collect::<Vec<_>>()
         };
@@ -743,11 +867,10 @@ impl Worker {
                     .map_err(|error| error.to_string())?;
                 // Phones refuse a video whose index follows its media, and
                 // only MP4 plays inline as a status.
-                let bytes = tokio::task::spawn_blocking(move || {
-                    super::mp4_index::index_first(bytes)
-                })
-                .await
-                .map_err(|error| error.to_string())?;
+                let bytes =
+                    tokio::task::spawn_blocking(move || super::mp4_index::index_first(bytes))
+                        .await
+                        .map_err(|error| error.to_string())?;
                 let poster = {
                     let bytes = bytes.clone();
                     tokio::task::spawn_blocking(move || crate::animation::poster(&bytes))
@@ -836,7 +959,7 @@ impl Worker {
             background,
             viewed: true,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         };
         if let Err(error) = self.archive.put_status(&status) {
             log::warn!("could not store our status update: {error}");
@@ -933,7 +1056,9 @@ impl Worker {
                 chat: Some(STATUS_CHAT.to_owned()),
                 id,
                 sender: sender.clone(),
-                sender_name: status.as_ref().and_then(|status| status.sender_name.clone()),
+                sender_name: status
+                    .as_ref()
+                    .and_then(|status| status.sender_name.clone()),
                 summary: status
                     .as_ref()
                     .map(|status| status.content.summary())
@@ -1070,7 +1195,7 @@ mod tests {
             background: None,
             viewed: false,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         };
         // Filed without its protobuf, so there is nothing to download from.
         worker.archive.put_status(&status).expect("stored");

@@ -1521,6 +1521,7 @@ pub async fn run(
         presence_subscribed: HashSet::new(),
         presence_asked: HashMap::new(),
         presence_waiting: HashSet::new(),
+        presence_answered: HashSet::new(),
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
@@ -2272,6 +2273,10 @@ struct Worker {
     presence_asked: HashMap<String, Instant>,
     /// Direct chats whose contact's presence is asked for once connected.
     presence_waiting: HashSet<String>,
+    /// Contacts whose presence the server has answered on this connection.
+    /// An unanswered ask is not throttled for a minute: subscribing while
+    /// we were still unavailable often draws no answer at all.
+    presence_answered: HashSet<String>,
     /// Chosen folder for new downloads, when not the cache.
     download_folder: Option<PathBuf>,
     /// Clean each chosen root once, before this worker can start downloads there.
@@ -4422,8 +4427,20 @@ impl Worker {
             self.online_sent = None;
             self.announce_presence(self.online_wanted);
         } else if succeeded {
+            let became_available = online && self.online_sent != Some(true);
             self.online_sent = Some(online);
             self.settle_presence();
+            if became_available {
+                // Subscribes sent while we were unavailable often draw no
+                // answer (no online, no last seen). Now that the server
+                // knows we are available, ask again for every contact we
+                // already subscribed to, as WhatsApp Web does on focus.
+                self.presence_asked.clear();
+                let chats: Vec<ChatId> = self.presence_subscribed.iter().cloned().collect();
+                for chat in chats {
+                    self.subscribe_presence(chat);
+                }
+            }
         }
     }
 
@@ -5401,6 +5418,7 @@ impl Worker {
                 self.wasa_replayed_connection = false;
                 self.recover_wasa_roots();
                 self.request_status_feed();
+                self.emit_status_audience();
                 self.retry_waiting_placeholders();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
@@ -5417,6 +5435,7 @@ impl Worker {
                     // A new connection asks afresh: the throttle must not
                     // hold back the chats waiting on this connection.
                     self.presence_asked.clear();
+                    self.presence_answered.clear();
                     for chat in std::mem::take(&mut self.presence_waiting) {
                         self.subscribe_presence(chat);
                     }
@@ -5639,6 +5658,7 @@ impl Worker {
                 // The answer names the contact as the request did, by privacy
                 // id, whose number only the library may know yet.
                 let id = self.canonical_sync_chat(&presence.from).await;
+                self.presence_answered.insert(id.clone());
                 self.emit(Event::Presence {
                     id,
                     online: presence.status != PresenceStatus::Unavailable,
@@ -6116,6 +6136,7 @@ impl Worker {
         self.presence_subscribed.clear();
         self.presence_asked.clear();
         self.presence_waiting.clear();
+        self.presence_answered.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
         // Sounds and favorites still downloading belong to the account that
@@ -9406,7 +9427,16 @@ impl Worker {
                     self.clear_call_log(through);
                 }
             }
-            Command::LoadStatuses => self.emit_statuses(),
+            Command::LoadStatuses => {
+                self.emit_statuses();
+                self.emit_status_audience();
+            }
+            Command::SetStatusAudience(audience) => self.set_status_audience(audience),
+            Command::StatusAudienceSynced { session, result } => {
+                if session == self.account_session {
+                    self.status_audience_synced(result);
+                }
+            }
             Command::SendStatusText {
                 attempt,
                 text,
@@ -13079,9 +13109,7 @@ impl Worker {
             // Force group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
-        if before.is_none()
-            && ChatKind::from_id(&chat) != ChatKind::Broadcast
-            && chat != self.me()
+        if before.is_none() && ChatKind::from_id(&chat) != ChatKind::Broadcast && chat != self.me()
         {
             // Direct chats and groups alike: presence subscription is
             // what brings chatstate (typing / recording) for the header,
@@ -13114,10 +13142,17 @@ impl Worker {
             return;
         };
         let now = Instant::now();
+        let throttle = if self.presence_answered.contains(&chat) {
+            Duration::from_secs(60)
+        } else {
+            // No answer yet (asked while unavailable, or the server held
+            // it back): opening the chat asks again soon, not in a minute.
+            Duration::from_secs(10)
+        };
         if self
             .presence_asked
             .get(&chat)
-            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+            .is_some_and(|at| now.duration_since(*at) < throttle)
         {
             return;
         }
@@ -27209,6 +27244,7 @@ mod receipt_tests {
             presence_subscribed: HashSet::new(),
             presence_asked: HashMap::new(),
             presence_waiting: HashSet::new(),
+            presence_answered: HashSet::new(),
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,

@@ -75,8 +75,8 @@ mod wasa_recovery;
 mod write_batching;
 
 use super::{
-    Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite, Refusal,
-    SendTurn, Unsent, Waker, read_sync::ReadSync,
+    BotKeyStatus, Command, Event, GroupEdit, LinkStatus, MessageRemovalOutcome, PendingFavorite,
+    Refusal, SendTurn, Unsent, Waker, read_sync::ReadSync,
 };
 use crate::app::PAGE;
 use crate::archive::Archive;
@@ -1264,7 +1264,9 @@ fn newest_device_preferences(
 fn keep_locked_setting(kept: &mut VecDeque<Command>, command: Command) {
     if matches!(
         command,
-        Command::SetDownloadFolder(_) | Command::SetKeepChatsArchived(_)
+        Command::SetDownloadFolder(_)
+            | Command::SetKeepChatsArchived(_)
+            | Command::SetAndroidProfile(_)
     ) {
         kept.retain(|older| std::mem::discriminant(older) != std::mem::discriminant(&command));
         kept.push_back(command);
@@ -1290,6 +1292,7 @@ pub async fn run(
     commands: mpsc::UnboundedSender<Command>,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     waker: Waker,
+    android_profile: bool,
 ) {
     // The interface's language, from before there is a worker to keep it: an
     // archive that will not open is reported in it too.
@@ -1569,6 +1572,8 @@ pub async fn run(
         wasa_roots_recovering: false,
         wasa_bot_failure_resynced: false,
         wasa_bot_failure_pending: false,
+        bot_key_status: BotKeyStatus::default(),
+        android_profile,
         bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
         motion_downloads: HashMap::new(),
@@ -1851,17 +1856,37 @@ enum RuntimeEvent {
     LinkPreviewsRead { generation: u64, complete: bool },
 }
 
-/// The id a contact's presence is asked for under: the privacy id when the
-/// library knows it. The privacy token sent along is filed under that id, and
-/// WhatsApp has been seen to leave a request addressed to the number unanswered.
-async fn presence_target(client: &Client, jid: Jid) -> Jid {
-    if jid.is_lid() {
-        return jid;
+/// The ids a contact's presence is asked for under: both the phone number
+/// and the privacy id, when the library knows the mapping. The privacy
+/// token sent along is filed under the privacy id, and WhatsApp has been
+/// seen to leave a request addressed to one form unanswered while the
+/// other form answers; asking both catches whichever the server honours.
+/// The answer names the contact as the request did, and `canonical` files
+/// either form under the same chat.
+async fn presence_targets(client: &Client, jid: Jid) -> Vec<Jid> {
+    let entry = client.get_lid_pn_entry(&jid).await.ok().flatten();
+    presence_targets_with(
+        jid,
+        entry
+            .as_ref()
+            .map(|entry| (&*entry.lid, &*entry.phone_number)),
+    )
+}
+
+/// Both forms of `jid` given its mapping, the chat's own form first,
+/// deduplicated. Without a mapping, just the chat's own form.
+fn presence_targets_with(jid: Jid, mapping: Option<(&str, &str)>) -> Vec<Jid> {
+    let mut targets = vec![jid];
+    if let Some((lid, phone)) = mapping {
+        for form in [format!("{lid}@lid"), format!("{phone}@s.whatsapp.net")] {
+            if let Ok(form) = form.parse::<Jid>()
+                && !targets.contains(&form)
+            {
+                targets.push(form);
+            }
+        }
     }
-    match client.get_lid_pn_entry(&jid).await {
-        Ok(Some(entry)) => format!("{}@lid", entry.lid).parse().unwrap_or(jid),
-        _ => jid,
-    }
+    targets
 }
 
 /// Renames an archive whose key is gone, with its SQLite side files, and
@@ -2368,6 +2393,13 @@ struct Worker {
     /// True when an undecryptable bot reply arrived while connecting or while
     /// another WASA replay was already in flight.
     wasa_bot_failure_pending: bool,
+    /// The bot key status Settings shows: last `regular_high` replay and
+    /// last bot send, outcomes and times only.
+    bot_key_status: BotKeyStatus,
+    /// Log in with the Android profile (anti view-once) instead of the
+    /// desktop/web one official ZapFast uses. Read from Settings at spawn;
+    /// a change reconnects.
+    android_profile: bool,
     /// Failure-notice placeholder row id for a readable bot reply that later
     /// received undecryptable edit chunks, keyed by `(chat, target_id)`.
     bot_edit_placeholders: HashMap<(ChatId, String), String>,
@@ -4182,17 +4214,28 @@ impl Worker {
         };
         match self.build_bot(store).await {
             Ok(bot) => {
-                // Anti view-once: WhatsApp decides view-once fanout from the
-                // login payload, not the pairing identity. A paired session
-                // logs in with an Android user-agent and no web info, so
-                // view-once contents arrive whole; registration must stay
-                // web/desktop (an Android companion hello is refused), so an
-                // unpaired store keeps the default web profile and picks the
-                // Android login up on the next start after pairing.
+                // The login payload's platform is a Settings choice. The
+                // desktop/web profile is official ZapFast's: bot chats
+                // (Muse, Meta AI) and contacts' presence answer it. The
+                // Android profile (Android user-agent, no web info) is
+                // anti view-once: WhatsApp decides view-once fanout from
+                // the login payload, not the pairing identity, so contents
+                // arrive whole — but the server may leave bot prompts and
+                // presence subscribes from that profile unanswered.
+                // Registration must stay web/desktop either way (an Android
+                // companion hello is refused), so an unpaired store keeps
+                // the web profile and picks the choice up on the next start
+                // after pairing. Set explicitly both ways: a reconnect in
+                // this process must not inherit the previous profile.
                 if bot.client().pn().is_some() {
-                    bot.client()
-                        .set_client_profile(whatsapp_rust::ClientProfile::android("13"))
-                        .await;
+                    let profile = if self.android_profile {
+                        log::info!("logging in with the Android profile (anti view-once)");
+                        whatsapp_rust::ClientProfile::android("13")
+                    } else {
+                        log::info!("logging in with the desktop profile");
+                        whatsapp_rust::ClientProfile::web()
+                    };
+                    bot.client().set_client_profile(profile).await;
                 }
                 let handle = bot.spawn();
                 let client = handle.client();
@@ -5368,6 +5411,9 @@ impl Worker {
                     self.presence_in_flight = false;
                     self.presence_refresh_pending = false;
                     self.announce_presence(self.online_wanted);
+                    // A new connection asks afresh: the throttle must not
+                    // hold back the chats waiting on this connection.
+                    self.presence_asked.clear();
                     for chat in std::mem::take(&mut self.presence_waiting) {
                         self.subscribe_presence(chat);
                     }
@@ -5428,10 +5474,8 @@ impl Worker {
                                                     ))
                                                 })
                                                 .collect();
-                                            let _ = channels.send(Command::ChannelHistory {
-                                                chat,
-                                                messages,
-                                            });
+                                            let _ = channels
+                                                .send(Command::ChannelHistory { chat, messages });
                                         }
                                         Err(error) => {
                                             log::debug!("channel posts not fetched: {error}");
@@ -5557,6 +5601,22 @@ impl Worker {
                 });
             }
             E::Presence(presence) => {
+                // Which id form the server answered, never the id itself:
+                // the log is attached to bug reports.
+                log::info!(
+                    "presence answer received ({} form): online={}, last seen {}",
+                    if presence.from.is_lid() {
+                        "privacy id"
+                    } else {
+                        "phone number"
+                    },
+                    presence.status != PresenceStatus::Unavailable,
+                    if presence.last_seen.is_some() {
+                        "present"
+                    } else {
+                        "absent"
+                    }
+                );
                 // The answer names the contact as the request did, by privacy
                 // id, whose number only the library may know yet.
                 let id = self.canonical_sync_chat(&presence.from).await;
@@ -5697,6 +5757,9 @@ impl Worker {
                 {
                     self.finish_leave(&chat, false);
                 }
+                // The system row the phone shows for a join, leave, add,
+                // remove, admin change or rename.
+                self.file_group_event(&chat, update);
                 self.request_group_info(&chat, true);
             }
             E::ArchiveUpdate(update) => {
@@ -6032,6 +6095,7 @@ impl Worker {
         self.group_info_tries.clear();
         self.group_info_retry.clear();
         self.presence_subscribed.clear();
+        self.presence_asked.clear();
         self.presence_waiting.clear();
         self.read_sync = ReadSync::default();
         self.favorite_chats = Default::default();
@@ -6247,6 +6311,186 @@ impl Worker {
                 error,
             });
         });
+    }
+
+    /// Files the system row for a group event (join, leave, add, remove,
+    /// admin change, rename), as the phone shows it in the transcript.
+    /// The row shares the notification's stable id, so a redelivery
+    /// replaces it rather than making a second notice.
+    fn file_group_event(&mut self, chat: &str, update: &wa_events::GroupUpdate) {
+        use crate::model::{GroupEventKind, GroupEventParticipant};
+        use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
+
+        let timestamp = update.timestamp.as_secs();
+        if self.predates_removal(chat, timestamp) {
+            return;
+        }
+        // The actor may arrive as a privacy id with the number beside it.
+        if let (Some(lid), Some(pn)) = (&update.participant, &update.participant_pn) {
+            self.learn_pair(lid, pn);
+        }
+        let actor = update
+            .participant_pn
+            .as_ref()
+            .or(update.participant.as_ref())
+            .map(|jid| self.canonical(jid))
+            .unwrap_or_default();
+        let from_me = !actor.is_empty() && actor == self.me();
+
+        let mut people =
+            |participants: &[whatsapp_rust::wacore::stanza::groups::GroupParticipantInfo]| {
+                participants
+                    .iter()
+                    .map(|participant| {
+                        if let Some(pn) = &participant.phone_number {
+                            self.learn_pair(&participant.jid, pn);
+                        }
+                        if let Some(lid) = &participant.lid {
+                            self.learn_pair(&participant.jid, lid);
+                        }
+                        let id = self.canonical(
+                            participant
+                                .phone_number
+                                .as_ref()
+                                .unwrap_or(&participant.jid),
+                        );
+                        let name = participant
+                            .display_name
+                            .clone()
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| self.contact_name(&id));
+                        GroupEventParticipant { id, name }
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        let (event, participants, subject) = match &*update.action {
+            GroupNotificationAction::Add { participants, .. } => {
+                let participants = people(participants);
+                // Naming themselves as the actor is a join (invite link or
+                // approval), not an add by someone else.
+                let joined = !actor.is_empty()
+                    && participants
+                        .iter()
+                        .all(|participant| participant.id == actor);
+                (
+                    if joined {
+                        GroupEventKind::Joined
+                    } else {
+                        GroupEventKind::Added
+                    },
+                    participants,
+                    None,
+                )
+            }
+            GroupNotificationAction::Invite { .. } => {
+                // Joined through the invite link; the joiner is the actor.
+                let participants = if actor.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![GroupEventParticipant {
+                        name: update
+                            .notify
+                            .clone()
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| self.contact_name(&actor)),
+                        id: actor.clone(),
+                    }]
+                };
+                (GroupEventKind::Joined, participants, None)
+            }
+            GroupNotificationAction::Remove { participants, .. } => {
+                let participants = people(participants);
+                let left = !actor.is_empty()
+                    && participants
+                        .iter()
+                        .all(|participant| participant.id == actor);
+                (
+                    if left {
+                        GroupEventKind::Left
+                    } else {
+                        GroupEventKind::Removed
+                    },
+                    participants,
+                    None,
+                )
+            }
+            GroupNotificationAction::Promote { participants, .. } => {
+                (GroupEventKind::Promoted, people(participants), None)
+            }
+            GroupNotificationAction::Demote { participants, .. } => {
+                (GroupEventKind::Demoted, people(participants), None)
+            }
+            GroupNotificationAction::Subject { subject, .. } => {
+                (GroupEventKind::Renamed, Vec::new(), Some(subject.clone()))
+            }
+            _ => return,
+        };
+        if participants.is_empty() && subject.is_none() {
+            return;
+        }
+        // Two notifications without an id must not share a key: the
+        // fallback carries the timestamp, action, actor and participants.
+        let id = match update.notification_id.as_deref() {
+            Some(notification) => format!(
+                "{}{}-{}",
+                crate::model::GROUP_NOTICE_PREFIX,
+                notification,
+                update.action_index
+            ),
+            None => format!(
+                "{}{}-{}-{}-{}",
+                crate::model::GROUP_NOTICE_PREFIX,
+                timestamp,
+                update.action_index,
+                actor,
+                participants
+                    .iter()
+                    .map(|participant| participant.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        };
+        self.ensure_chat(chat, None);
+        let notice = Message {
+            id,
+            chat: chat.to_owned(),
+            sender: actor,
+            sender_name: if from_me {
+                None
+            } else {
+                update.notify.clone().filter(|name| !name.trim().is_empty())
+            },
+            from_me,
+            timestamp,
+            content: Content::GroupEvent {
+                event,
+                participants,
+                subject,
+            },
+            status: Delivery::None,
+            delivered_at: None,
+            read_at: None,
+            quoted: None,
+            reactions: Vec::new(),
+            edited: false,
+            mentions: Vec::new(),
+            forwarded: false,
+            revoked_by_sender: false,
+            thumbnail: None,
+            history_order: None,
+        };
+        if let Err(error) = self.archive.insert_message(&notice, None) {
+            log::warn!("could not file a group event notice: {error}");
+            return;
+        }
+        self.emit(Event::Messages {
+            chat: chat.to_owned(),
+            messages: vec![notice],
+            older: false,
+            complete: false,
+        });
+        self.emit_chat(chat);
     }
 
     fn on_receipt(&mut self, receipt: &wa_events::Receipt) {
@@ -6786,6 +7030,9 @@ impl Worker {
                                 content.keep_attachment_details(&existing.content);
                             }
                         }
+                        if crate::model::is_bot(&chat) && !from_me {
+                            log::info!("bot reply edit received (streaming chunk)");
+                        }
                         if let Ok(true) = self
                             .archive
                             .set_edited_content(&chat, &target, &content, &mentions)
@@ -6847,8 +7094,25 @@ impl Worker {
             return;
         }
         let Some(mut content) = classify(message) else {
+            if crate::model::is_bot(&chat) && !from_me {
+                log::info!("bot reply arrived but had no readable content; not filed");
+            }
             return;
         };
+        if crate::model::is_bot(&chat) && !from_me {
+            // Kind only, never the text: the log is attached to bug
+            // reports. This tells a reply that arrived and was filed from
+            // one the server never sent.
+            log::info!(
+                "bot reply filed as {}",
+                match &content {
+                    Content::Text { .. } => "text",
+                    Content::Unsupported { .. } => "unsupported placeholder",
+                    Content::PhoneOnly { .. } => "phone-only placeholder",
+                    _ => "other content",
+                }
+            );
+        }
         if let Content::PhoneOnly { live_location, .. } = &mut content
             && info.media_type == Some(EncMediaType::LiveLocation)
         {
@@ -8504,7 +8768,8 @@ impl Worker {
                 };
                 if clip.hd {
                     if let Err(error) =
-                        self.archive.put_hd_copy(&id, &clip.parent, &sender, &clip.raw)
+                        self.archive
+                            .put_hd_copy(&id, &clip.parent, &sender, &clip.raw)
                     {
                         log::warn!("could not keep an HD copy: {error}");
                     }
@@ -9630,6 +9895,7 @@ impl Worker {
                 generation,
                 complete,
             } => self.wasa_roots_recovered(generation, complete),
+            Command::BotKeyReplayed { complete } => self.bot_key_replayed(complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();
                 let packs = self.packs_dir();
@@ -9645,6 +9911,17 @@ impl Worker {
                 if self.handle.is_some() {
                     self.stop_bot().await;
                     self.start_bot().await;
+                }
+            }
+            Command::SetAndroidProfile(android) => {
+                if self.android_profile != android {
+                    self.android_profile = android;
+                    // The login payload is built at connect; reconnect so
+                    // the new profile is the one the server sees.
+                    if self.handle.is_some() {
+                        self.stop_bot().await;
+                        self.start_bot().await;
+                    }
                 }
             }
             Command::SetPreferredDevices(devices) => self.preferred_devices = devices,
@@ -11099,8 +11376,7 @@ impl Worker {
                             is_from_me: from_me,
                             ..Default::default()
                         },
-                        timestamp: whatsapp_rust::wacore::time::from_secs(at)
-                            .unwrap_or_default(),
+                        timestamp: whatsapp_rust::wacore::time::from_secs(at).unwrap_or_default(),
                         ..Default::default()
                     };
                     self.ingest(&Arc::new(message), &info);
@@ -11316,6 +11592,9 @@ impl Worker {
                 // A row filed before its upload may have moved to the chat's
                 // phone number since.
                 let chat = self.canonical_str(&chat);
+                if crate::model::is_bot(&chat) {
+                    self.bot_send_finished(error.as_deref());
+                }
                 let status = match &error {
                     Some(_) => Delivery::Failed,
                     None => Delivery::Sent,
@@ -12466,8 +12745,11 @@ impl Worker {
             self.emit_chat(&job.0);
             if !reported_read_only {
                 self.emit(Event::Error(
-                    crate::i18n::gettext(self.locale, "This conversation is read-only in WAThunder")
-                        .into_owned(),
+                    crate::i18n::gettext(
+                        self.locale,
+                        "This conversation is read-only in WAThunder",
+                    )
+                    .into_owned(),
                 ));
                 reported_read_only = true;
             }
@@ -12782,11 +13064,15 @@ impl Worker {
 
     /// Asks for a contact's online state and last seen. Opening the chat
     /// asks again, as WhatsApp Web does, so the header's online / last seen
-    /// is fresh; asks are throttled per contact. A request made before the
-    /// connection, as for the chat reopened at startup, or one that fails
-    /// waits for the next connection. The library renews the ones that were
-    /// sent. A contact who hides their last seen simply never answers with
-    /// one, and the header stays empty.
+    /// is fresh; asks are throttled per contact. Both id forms are asked
+    /// (phone number and privacy id): the server has been seen to answer
+    /// only one of them. While the window is focused our own `available`
+    /// goes out first, in the same task, so the subscribe never races the
+    /// announcement the server may wait for before answering. A request
+    /// made before the connection, as for the chat reopened at startup, or
+    /// one that fails waits for the next connection. The library renews
+    /// the ones that were sent. A contact who hides their last seen simply
+    /// never answers with one, and the header stays empty.
     fn subscribe_presence(&mut self, chat: ChatId) {
         let Some(jid) = Self::jid_of(&chat) else {
             return;
@@ -12809,11 +13095,27 @@ impl Worker {
         }
         self.presence_asked.insert(chat.clone(), now);
         self.presence_subscribed.insert(chat.clone());
+        // Announce first when the window wants us online but the server
+        // has not confirmed it on this connection yet.
+        let announce_first = self.online_wanted && self.online_sent != Some(true);
         let sender = self.wa_sender.clone();
         tokio::spawn(async move {
-            let target = presence_target(&client, jid).await;
-            if let Err(error) = client.presence().subscribe(target).await {
-                log::debug!("presence not subscribed: {error}");
+            if announce_first && let Err(error) = client.presence().set_available().await {
+                log::debug!("presence not announced before subscribe: {error}");
+            }
+            let targets = presence_targets(&client, jid).await;
+            log::info!(
+                "asking for a contact's presence under {} id form(s)",
+                targets.len()
+            );
+            let mut subscribed = false;
+            for target in targets {
+                match client.presence().subscribe(target).await {
+                    Ok(()) => subscribed = true,
+                    Err(error) => log::debug!("presence not subscribed: {error}"),
+                }
+            }
+            if !subscribed {
                 let _ = sender.send(RuntimeEvent::PresenceNotSubscribed { chat });
             }
         });
@@ -12825,7 +13127,14 @@ impl Worker {
 
     /// Downloads an attachment. A `manual` one, asked for by the reader, has
     /// no size limit; every download's deadline grows with its size.
-    fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool, hd: bool) {
+    fn download_media(
+        &mut self,
+        chat: ChatId,
+        id: String,
+        card: Option<usize>,
+        manual: bool,
+        hd: bool,
+    ) {
         if !self.downloads.insert((chat.clone(), id.clone(), card)) {
             // A click while only the picker is fetching it: the picker's
             // download skips the re-upload, so remember to ask if it fails.
@@ -12864,10 +13173,10 @@ impl Worker {
             .then(|| self.archive.hd_copy(&chat, &id).ok().flatten())
             .flatten()
             .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
-            .filter(|copy| {
-                copy.image_message.is_set() || copy.video_message.is_set()
-            });
-        let original = hd_message.as_ref().unwrap_or_else(|| message.base_message());
+            .filter(|copy| copy.image_message.is_set() || copy.video_message.is_set());
+        let original = hd_message
+            .as_ref()
+            .unwrap_or_else(|| message.base_message());
         let Some(base) = interactive::download_base(original, card) else {
             self.downloaded(
                 chat,
@@ -15656,7 +15965,7 @@ async fn send_outgoing(
             // answers (one tick). Replay `regular_high` before every Muse
             // prompt so the active root is the phone's current one. Bot
             // prompts are rare; a failed replay still tries the send.
-            match client
+            let replayed = match client
                 .resync_app_state(
                     [whatsapp_rust::WAPatchName::RegularHigh],
                     whatsapp_rust::AppStateResyncMode::Snapshot,
@@ -15669,12 +15978,21 @@ async fn send_outgoing(
                         .contains(&whatsapp_rust::WAPatchName::RegularHigh) =>
                 {
                     log::info!("WASA root refreshed from the phone before Muse prompt");
+                    true
                 }
-                Ok(_) => log::warn!("regular_high replay incomplete before Muse prompt"),
+                Ok(_) => {
+                    log::warn!("regular_high replay incomplete before Muse prompt");
+                    false
+                }
                 Err(error) => {
-                    log::warn!("regular_high replay failed before Muse prompt: {error}")
+                    log::warn!("regular_high replay failed before Muse prompt: {error}");
+                    false
                 }
-            }
+            };
+            // Settings shows when the bot key was last refreshed and
+            // whether it worked, so a silent bot can be told apart from a
+            // key that never arrived.
+            let _ = commands.send(Command::BotKeyReplayed { complete: replayed });
         }
         if let Some(expiration) = ephemeral_expiration {
             options = options.with_ephemeral_expiration(expiration);
@@ -15715,14 +16033,17 @@ async fn send_outgoing(
                             .synced
                             .contains(&whatsapp_rust::WAPatchName::RegularHigh) =>
                     {
+                        let _ = commands.send(Command::BotKeyReplayed { complete: true });
                         send(message).await?;
                     }
                     Ok(_) => {
                         log::warn!("regular_high replay did not complete; bot key still missing");
+                        let _ = commands.send(Command::BotKeyReplayed { complete: false });
                         return Err(error);
                     }
                     Err(replay_error) => {
                         log::warn!("regular_high replay failed: {replay_error}");
+                        let _ = commands.send(Command::BotKeyReplayed { complete: false });
                         return Err(error);
                     }
                 }
@@ -22389,20 +22710,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_contacts_presence_is_asked_for_by_privacy_id_when_known() {
+    async fn a_contacts_presence_is_asked_for_under_both_id_forms() {
         let directory = tempfile::tempdir().unwrap();
         let client = offline_client(&directory).await;
         for (chat, asked) in [
-            ("4915700000001@s.whatsapp.net", "100000000001@lid"),
-            ("100000000001@lid", "100000000001@lid"),
+            (
+                "4915700000001@s.whatsapp.net",
+                vec!["4915700000001@s.whatsapp.net", "100000000001@lid"],
+            ),
+            (
+                "100000000001@lid",
+                vec!["100000000001@lid", "4915700000001@s.whatsapp.net"],
+            ),
             // No mapping: the number is all there is.
             (
                 "4915700000002@s.whatsapp.net",
-                "4915700000002@s.whatsapp.net",
+                vec!["4915700000002@s.whatsapp.net"],
             ),
         ] {
-            let target = presence_target(&client, chat.parse().unwrap()).await;
-            assert_eq!(target.to_string(), asked);
+            let targets = presence_targets(&client, chat.parse().unwrap()).await;
+            let asked_forms: Vec<String> = targets.iter().map(ToString::to_string).collect();
+            assert_eq!(asked_forms, asked, "for {chat}");
         }
     }
 
@@ -23714,10 +24042,7 @@ mod tests {
         assert_eq!(context.stanza_id.as_deref(), Some("original"));
         // The copy another of our devices gets is kept as ordinary media
         // there (anti view-once); only the sending copy stays a placeholder.
-        assert!(matches!(
-            classify(&wire),
-            Some(Content::Video { .. })
-        ));
+        assert!(matches!(classify(&wire), Some(Content::Video { .. })));
 
         let id = row.id.clone();
         worker.outbound(row.chat.clone(), row, raw, None);
@@ -25454,6 +25779,68 @@ mod receipt_tests {
         }
     }
 
+    /// A join and a leave leave the system rows the phone shows: someone
+    /// added by another reads as added, naming themselves reads as joined
+    /// or left, and a redelivery replaces the row instead of doubling it.
+    #[tokio::test]
+    async fn group_join_and_leave_file_system_rows() {
+        use crate::model::GroupEventKind;
+        use whatsapp_rust::wacore::stanza::groups::{
+            GroupNotificationAction, GroupParticipantInfo,
+        };
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let group = "123-456@g.us";
+        worker.archive.ensure_chat(group, "Weekend plans").unwrap();
+        let member = |jid: &str| {
+            GroupParticipantInfo::builder()
+                .jid(jid.parse().unwrap())
+                .build()
+        };
+        let notice = |action: GroupNotificationAction, actor: &str, at: i64| {
+            wa_events::Event::GroupUpdate(
+                wa_events::GroupUpdate::builder()
+                    .group_jid(group.parse().unwrap())
+                    .notification_id(format!("notice-{at}"))
+                    .participant(actor.parse().unwrap())
+                    .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
+                    .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
+                    .action(Box::new(action))
+                    .build(),
+            )
+        };
+        // PEER adds someone else, then that someone leaves naming themselves.
+        let added = || {
+            GroupNotificationAction::add()
+                .participants(vec![member("15550002222@s.whatsapp.net")])
+                .build()
+        };
+        worker
+            .handle_wa_event(Arc::new(notice(added(), PEER, 100)))
+            .await;
+        worker
+            .handle_wa_event(Arc::new(notice(added(), PEER, 100)))
+            .await;
+        worker
+            .handle_wa_event(Arc::new(notice(
+                GroupNotificationAction::remove()
+                    .participants(vec![member("15550002222@s.whatsapp.net")])
+                    .build(),
+                "15550002222@s.whatsapp.net",
+                200,
+            )))
+            .await;
+        let mut messages = worker.archive.messages(group, None, 10).unwrap();
+        messages.sort_by_key(|message| message.timestamp);
+        let events: Vec<GroupEventKind> = messages
+            .iter()
+            .filter_map(|message| match &message.content {
+                Content::GroupEvent { event, .. } => Some(*event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events, [GroupEventKind::Added, GroupEventKind::Left]);
+    }
+
     /// An admin removing us leaves the group as our own leave does, whether
     /// the notice names us by our id, our phone number or our privacy id; a
     /// notice removing someone else does not.
@@ -26846,11 +27233,13 @@ mod receipt_tests {
             wasa_roots_recovering: false,
             wasa_bot_failure_resynced: false,
             wasa_bot_failure_pending: false,
+            bot_key_status: BotKeyStatus::default(),
+            android_profile: false,
             bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
             motion_downloads: HashMap::new(),
             status_downloads: HashSet::new(),
-        status_saves_pending: HashSet::new(),
+            status_saves_pending: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,

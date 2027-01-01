@@ -784,6 +784,7 @@ impl Message {
     /// may be named in a message range sent to the phone.
     pub fn known_to_phone(&self) -> bool {
         !timer_notice_id(&self.id)
+            && !group_notice_id(&self.id)
             && !(self.from_me && matches!(self.status, Delivery::Pending | Delivery::Failed))
     }
 
@@ -1068,6 +1069,21 @@ pub enum Content {
         /// The new duration in seconds; `0` means the timer was turned off.
         seconds: u32,
     },
+    /// A group system event (someone joined, left, was added or removed,
+    /// became or stopped being an admin, or the group was renamed), drawn
+    /// as a centred system row rather than a bubble. The message's
+    /// `from_me` and `sender` say who did it.
+    #[serde(rename = "group_event")]
+    GroupEvent {
+        event: GroupEventKind,
+        /// The people the event is about, with the name the notification
+        /// carried when it carried one.
+        #[serde(default)]
+        participants: Vec<GroupEventParticipant>,
+        /// The new group name, for a rename.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
+    },
     /// A private membership invitation. Its token stays in the archived protobuf.
     #[serde(rename = "group_invitation")]
     GroupInvitation {
@@ -1131,16 +1147,54 @@ pub const CALL_LINK_CHAT: &str = "zapfast-call-link";
 /// setting changes. They are local system rows, never sent anywhere.
 pub const TIMER_NOTICE_PREFIX: &str = "zapfast-timer-";
 
+/// The id prefix of the group system-event rows WAThunder files from live
+/// group notifications. They are local system rows, never sent anywhere.
+pub const GROUP_NOTICE_PREFIX: &str = "zapfast-group-";
+
+/// What happened in a group, for a [`Content::GroupEvent`] row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupEventKind {
+    /// The participants joined themselves (invite link, approval, or the
+    /// notification names them as the actor).
+    Joined,
+    /// The actor added the participants.
+    Added,
+    /// The participants left themselves.
+    Left,
+    /// The actor removed the participants.
+    Removed,
+    /// The actor made the participants admins.
+    Promoted,
+    /// The actor removed the participants as admins.
+    Demoted,
+    /// The actor changed the group name.
+    Renamed,
+}
+
+/// One person a group event is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupEventParticipant {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// Whether `id` is one WAThunder made up for a row of its own, which no server
-/// ever issued: a call entry, or a disappearing-timer notice. Nothing sent to
-/// WhatsApp may name such an id.
+/// ever issued: a call entry, a disappearing-timer notice, or a group
+/// system-event row. Nothing sent to WhatsApp may name such an id.
 pub fn local_message_id(id: &str) -> bool {
-    id.starts_with(CALL_ENTRY_PREFIX) || timer_notice_id(id)
+    id.starts_with(CALL_ENTRY_PREFIX) || timer_notice_id(id) || group_notice_id(id)
 }
 
 /// Whether `id` names a disappearing-timer notice.
 pub fn timer_notice_id(id: &str) -> bool {
     id.starts_with(TIMER_NOTICE_PREFIX)
+}
+
+/// Whether `id` names a group system-event row.
+pub fn group_notice_id(id: &str) -> bool {
+    id.starts_with(GROUP_NOTICE_PREFIX)
 }
 
 /// How far apart, in seconds, two entries for one call may be: the phone's
@@ -1753,6 +1807,11 @@ impl Content {
                 crate::util::disappearing_line(crate::i18n::Locale::English, Some(*seconds))
                     .unwrap_or_else(|| "Disappearing messages changed".to_owned())
             }
+            Self::GroupEvent {
+                event,
+                participants,
+                subject,
+            } => group_event_summary(*event, participants, subject.as_deref()),
             Self::Revoked => "This message was deleted".to_owned(),
             Self::Unsupported { what } if what == WAITING_FOR_MESSAGE => {
                 "Waiting for this message".to_owned()
@@ -2281,6 +2340,63 @@ fn summary_label(
         "Video call" => gettext(locale, "Video call"),
         _ => std::borrow::Cow::Borrowed(label),
     }
+}
+
+/// A group system event as it reads, as the phone shows it: "Ana joined",
+/// "You added Ana", "Ana left", "Ana changed the group name to …".
+/// `actor` is who did it and `names` the people it is about, already
+/// resolved to display names by the caller.
+pub fn group_event_text(
+    locale: crate::i18n::Locale,
+    actor: &str,
+    event: GroupEventKind,
+    names: &[String],
+    subject: Option<&str>,
+) -> String {
+    use crate::i18n::gettext;
+    let people = names.join(", ");
+    let fill = |template: std::borrow::Cow<'_, str>| {
+        template
+            .replace("{actor}", actor)
+            .replace("{people}", &people)
+            .replace("{subject}", subject.unwrap_or_default())
+    };
+    match event {
+        GroupEventKind::Joined => fill(gettext(locale, "{people} joined")),
+        GroupEventKind::Added => fill(gettext(locale, "{actor} added {people}")),
+        GroupEventKind::Left => fill(gettext(locale, "{people} left")),
+        GroupEventKind::Removed => fill(gettext(locale, "{actor} removed {people}")),
+        GroupEventKind::Promoted => fill(gettext(locale, "{actor} made {people} admin")),
+        GroupEventKind::Demoted => fill(gettext(locale, "{actor} removed {people} as admin")),
+        GroupEventKind::Renamed => fill(gettext(
+            locale,
+            "{actor} changed the group name to \"{subject}\"",
+        )),
+    }
+}
+
+/// A group event's chat-list line, from the names the notification carried.
+fn group_event_summary(
+    event: GroupEventKind,
+    participants: &[GroupEventParticipant],
+    subject: Option<&str>,
+) -> String {
+    let names: Vec<String> = participants
+        .iter()
+        .map(|participant| {
+            participant.name.clone().unwrap_or_else(|| {
+                participant
+                    .id
+                    .split('@')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        })
+        .collect();
+    group_event_text(crate::i18n::Locale::English, "", event, &names, subject)
+        .trim_start()
+        .to_owned()
 }
 
 /// A timer change's line in `locale`, as the chat list and a notification
@@ -4785,6 +4901,9 @@ pub enum Action {
     SetKeepChatsArchived(bool),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
+    /// Saves the Android login profile choice (anti view-once) and
+    /// reconnects so the new login payload takes effect.
+    SetAndroidProfile(bool),
     /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is
     /// the system default (the first camera, for video).
     SetPreferredDevice(crate::calls::DeviceKind, Option<String>),

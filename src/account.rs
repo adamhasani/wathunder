@@ -98,6 +98,8 @@ pub struct Account {
     pub forward_titles: RefCell<HashMap<ChatId, String>>,
     pub typing: HashMap<ChatId, Vec<(String, ChatActivity, Instant)>>,
     pub presence: HashMap<String, crate::app::Presence>,
+    /// The bot key status Settings shows, as the worker last reported it.
+    pub bot_key_status: crate::backend::BotKeyStatus,
     pub account_receipts_off: bool,
     pub(crate) avatars: HashMap<String, Option<PathBuf>>,
     pub(crate) avatar_requests: HashSet<String>,
@@ -312,6 +314,7 @@ impl Account {
             forward_titles: RefCell::default(),
             typing: HashMap::new(),
             presence: HashMap::new(),
+            bot_key_status: crate::backend::BotKeyStatus::default(),
             account_receipts_off: false,
             avatars: HashMap::new(),
             avatar_requests: HashSet::new(),
@@ -416,7 +419,7 @@ impl Account {
         // The worker's own words start in the interface's language, read the
         // same way the window reads it: no command can reach it that early.
         let locale = crate::i18n::resolve(legacy.interface_language);
-        let backend = Backend::spawn(dirs.clone(), locale, waker.clone());
+        let backend = Backend::spawn(dirs.clone(), locale, waker.clone(), legacy.android_profile);
         Ok(Self::new(id, dirs, settings, backend))
     }
 

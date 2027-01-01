@@ -371,6 +371,14 @@ Settings opens.
 - **GIPHY API key**: for GIF search, unless the build includes one. Set
   `ZAPFAST_GIPHY_KEY` at compile time to include a default key. The earlier
   `FASTSAPP_GIPHY_KEY` remains a fallback for existing builds.
+- **Android profile (anti view-once)**: on, WAThunder logs in as Android so
+  view-once photos and videos arrive whole and can be kept. Off (the
+  default), it logs in as desktop like official ZapFast: Muse, Meta AI and
+  contacts' online / last seen may only answer the desktop profile, and
+  view-once media may arrive as a placeholder. Changing it reconnects.
+- **Bot key status**: when the Muse / Meta AI key was last refreshed from
+  your phone and how the last message to a bot went. Times and outcomes
+  only; no key material is shown.
 
 **Account** edits your WhatsApp name, About, and picture, and unlinks this
 computer. **Files** shows the archive, the downloads folder (which you can

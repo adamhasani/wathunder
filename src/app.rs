@@ -474,6 +474,7 @@ pub(crate) fn can_select(content: &Content) -> bool {
             | Content::Interactive { .. }
             | Content::Call { .. }
             | Content::DisappearingTimer { .. }
+            | Content::GroupEvent { .. }
     )
 }
 
@@ -5840,6 +5841,9 @@ impl App {
             } => {
                 self.presence.insert(id, Presence { online, last_seen });
             }
+            Event::BotKeyStatus(status) => {
+                self.bot_key_status = status;
+            }
             Event::Avatar {
                 id,
                 full,
@@ -9901,7 +9905,8 @@ impl App {
                 self.backend.send(Command::ReplyStatus { id, sender, text });
             }
             Action::ReactStatus { id, sender, emoji } => {
-                self.backend.send(Command::ReactStatus { id, sender, emoji });
+                self.backend
+                    .send(Command::ReactStatus { id, sender, emoji });
             }
             Action::MarkStatusViewed { id, sender } => {
                 // Only a post the person sees counts as seen: not one in a
@@ -12700,6 +12705,16 @@ impl App {
                 self.mark_settings_dirty();
                 for account in &self.accounts {
                     account.backend.send(Command::SetKeepChatsArchived(keep));
+                }
+            }
+            Action::SetAndroidProfile(android) => {
+                if self.settings.android_profile == android {
+                    return;
+                }
+                self.settings.android_profile = android;
+                self.mark_settings_dirty();
+                for account in &self.accounts {
+                    account.backend.send(Command::SetAndroidProfile(android));
                 }
             }
             Action::SetProxy(value) => {
@@ -21500,7 +21515,11 @@ mod tests {
         assert_eq!(app.sticker_shelf, StickerShelf::Favorites, "no folder yet");
         events.send(stickers_event(Vec::new())).unwrap();
         app.handle_events();
-        assert_eq!(app.sticker_shelf, StickerShelf::Favorites, "an update waits");
+        assert_eq!(
+            app.sticker_shelf,
+            StickerShelf::Favorites,
+            "an update waits"
+        );
         events
             .send(stickers_event(vec![
                 local_pack("Bom dia", "/packs/Bom dia 2"),
@@ -35314,7 +35333,7 @@ mod name_tests {
             background: None,
             viewed: false,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         }];
         app.apply(Action::OpenStatusSender("1@s.whatsapp.net".into()), &ctx);
         let shown = || Action::MarkStatusViewed {
@@ -35368,7 +35387,7 @@ mod name_tests {
             background: None,
             viewed: true,
             download_failed: false,
-        viewers: Vec::new(),
+            viewers: Vec::new(),
         }
     }
 

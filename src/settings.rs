@@ -602,6 +602,13 @@ pub struct Settings {
     /// The current proxy endpoint the reader agreed calls may bypass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remembered_call_proxy: Option<crate::proxy::CallProxyKey>,
+    /// Log in with an Android user-agent and no web info, so view-once
+    /// contents arrive whole (anti view-once). Off, the default, logs in as
+    /// desktop/web like official ZapFast: bot chats (Muse, Meta AI) and
+    /// contacts' online / last seen may only answer that profile, while
+    /// view-once media may arrive as a placeholder. Changing it reconnects.
+    #[serde(default)]
+    pub android_profile: bool,
     /// Ask GitHub hourly whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
@@ -818,6 +825,7 @@ impl Default for Settings {
             keep_chats_archived: true,
             proxy: String::new(),
             remembered_call_proxy: None,
+            android_profile: false,
             check_for_updates: true,
             download_updates_automatically: false,
             save_contacts_to_phone: true,
@@ -1486,6 +1494,9 @@ mod tests {
             serde_json::from_str(r#"{"theme":"light","future_field":1}"#).expect("parses");
         assert_eq!(parsed.theme, ThemeChoice::Light);
         assert!(parsed.enter_sends);
+        // Files written before the profile choice log in as desktop, like
+        // official ZapFast; anti view-once is opted into.
+        assert!(!parsed.android_profile);
         assert!(parsed.check_for_updates);
         assert!(!parsed.download_updates_automatically);
         assert!(parsed.show_wallpaper);

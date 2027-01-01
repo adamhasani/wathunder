@@ -76,6 +76,57 @@ fn update_status(app: &App) -> Text {
     }
 }
 
+/// How the bot (Muse / Meta AI) key last refreshed and how the last
+/// message to a bot went, in sentences. Times and outcomes only.
+fn bot_key_status_text(app: &App) -> Text {
+    let locale = app.locale;
+    let status = app.account().bot_key_status;
+    let filled = |source, value: &str| {
+        let text = translated(locale, source);
+        Text {
+            shown: text.shown.replace("{}", value).into(),
+            source: text.source.replace("{}", value).into(),
+        }
+    };
+    let replay = if status.replay_running {
+        translated(locale, "Refreshing bot keys from your phone…")
+    } else {
+        match (status.last_replay_at, status.last_replay_ok) {
+            (Some(at), Some(true)) => filled(
+                "Bot keys refreshed from your phone at {}.",
+                &crate::util::stamp(at),
+            ),
+            (Some(at), Some(false)) => filled(
+                "Bot keys could not be refreshed from your phone (last try {}). Keep your phone online, then send to Muse or Meta AI again.",
+                &crate::util::stamp(at),
+            ),
+            _ => translated(locale, "Bot keys have not been refreshed yet this session."),
+        }
+    };
+    let send = match (status.last_bot_send_at, status.last_bot_send_ok) {
+        (Some(at), Some(true)) => Some(filled(
+            "Last message to a bot was sent at {}.",
+            &crate::util::stamp(at),
+        )),
+        (Some(at), Some(false)) if status.last_bot_send_missing_key => Some(filled(
+            "Last message to a bot failed at {}: its key is missing on this computer.",
+            &crate::util::stamp(at),
+        )),
+        (Some(at), Some(false)) => Some(filled(
+            "Last message to a bot failed at {}.",
+            &crate::util::stamp(at),
+        )),
+        _ => None,
+    };
+    match send {
+        Some(send) => Text {
+            shown: format!("{} {}", replay.shown, send.shown).into(),
+            source: format!("{} {}", replay.source, send.source).into(),
+        },
+        None => replay,
+    }
+}
+
 /// The words a settings row is found by: its title and description, and for
 /// rows that draw themselves, the labels of what they contain.
 #[derive(Debug, Default)]
@@ -1027,6 +1078,35 @@ fn sections(app: &App) -> Vec<Section> {
                 app.actions.push(Action::SettingsChanged);
             }
         },
+    );
+    system.row(
+        translated(locale, "Android profile (anti view-once)"),
+        translated(
+            locale,
+            "On, WAThunder logs in as Android so view-once photos and videos arrive whole and can be kept. Off, it logs in as desktop like official ZapFast: Muse, Meta AI and contacts' online / last seen may only answer the desktop profile, and view-once media may arrive as a placeholder. Changing this reconnects.",
+        ),
+        move |ui, app| {
+            let mut enabled = app.settings.android_profile;
+            let response = widgets::switch(ui, &mut enabled);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Android profile (anti view-once)");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    enabled,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetAndroidProfile(enabled));
+            }
+        },
+    );
+    system.row(
+        translated(locale, "Bot key status"),
+        bot_key_status_text(app),
+        |_ui, _app| {},
     );
 
     let mut account_section = Section::new(translated(locale, "Account"));

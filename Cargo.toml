@@ -1,6 +1,6 @@
 [package]
 name = "wathunder"
-version = "0.23.13"
+version = "0.23.14"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"

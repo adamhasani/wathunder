@@ -3213,7 +3213,7 @@ fn estimated_height(message: &Message, width: f32, new_day: bool, notices: usize
         }
         Content::Location { .. } | Content::LiveLocation { .. } => CARD_MAP + CARD_BUTTON,
         Content::Poll { options, .. } => 60.0 + options.len() as f32 * 52.0 + CARD_BUTTON,
-        Content::DisappearingTimer { .. } => 0.0,
+        Content::DisappearingTimer { .. } | Content::GroupEvent { .. } => 0.0,
         _ => 40.0,
     };
     // Bubble padding, the sender line, and the row spacing, plus the date
@@ -5663,6 +5663,30 @@ fn timer_notice(
         .inner
 }
 
+/// The system row a group event leaves in the transcript: a centred chip
+/// naming who joined, left, was added or removed, as the phone shows it.
+fn group_event_notice(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    event: crate::model::GroupEventKind,
+    participants: &[crate::model::GroupEventParticipant],
+    subject: Option<&str>,
+) -> egui::Response {
+    let actor = if message.from_me {
+        crate::i18n::gettext(view.locale, "You").into_owned()
+    } else {
+        (view.names_or)(&message.sender, message.sender_name.as_deref())
+    };
+    let names: Vec<String> = participants
+        .iter()
+        .map(|participant| (view.names_or)(&participant.id, participant.name.as_deref()))
+        .collect();
+    let text = crate::model::group_event_text(view.locale, &actor, event, &names, subject);
+    ui.vertical_centered(|ui| widgets::chip(ui, &view.palette, &text))
+        .inner
+}
+
 /// Draws a message row and returns its bubble response for scrolling.
 fn bubble(
     ui: &mut egui::Ui,
@@ -5676,6 +5700,21 @@ fn bubble(
     // who changed it and to what, with no bubble, avatar, or selection.
     if let Content::DisappearingTimer { seconds } = &message.content {
         return Some(timer_notice(ui, view, message, *seconds));
+    }
+    if let Content::GroupEvent {
+        event,
+        participants,
+        subject,
+    } = &message.content
+    {
+        return Some(group_event_notice(
+            ui,
+            view,
+            message,
+            *event,
+            participants,
+            subject.as_deref(),
+        ));
     }
     let RunPlace {
         show_sender,
@@ -6396,9 +6435,13 @@ fn last_bubble_of_run(palette: &Palette, messages: &[Message], index: usize) -> 
 /// Whether `next` continues the run `message` belongs to: the same side,
 /// and in a group the same sender.
 fn same_run(message: &Message, next: &Message) -> bool {
-    !matches!(message.content, Content::DisappearingTimer { .. })
-        && !matches!(next.content, Content::DisappearingTimer { .. })
-        && message.from_me == next.from_me
+    !matches!(
+        message.content,
+        Content::DisappearingTimer { .. } | Content::GroupEvent { .. }
+    ) && !matches!(
+        next.content,
+        Content::DisappearingTimer { .. } | Content::GroupEvent { .. }
+    ) && message.from_me == next.from_me
         && (message.from_me || message.sender == next.sender)
 }
 
@@ -7795,8 +7838,7 @@ fn bare_picture(palette: &Palette, message: &Message) -> bool {
     matches!(
         palette.bubbles,
         theme::BubbleStyle::Messages | theme::BubbleStyle::IPhone
-    )
-        && time_over_picture(message)
+    ) && time_over_picture(message)
         && message.quoted.is_none()
         && !message.forwarded
 }
@@ -8675,8 +8717,10 @@ fn selection_can_revoke(
         selected.iter().map(String::as_str).collect();
     for message in messages {
         if remaining.remove(message.id.as_str()) {
-            if matches!(message.content, Content::DisappearingTimer { .. })
-                || revoke_blocker(message, now, moderator).is_some()
+            if matches!(
+                message.content,
+                Content::DisappearingTimer { .. } | Content::GroupEvent { .. }
+            ) || revoke_blocker(message, now, moderator).is_some()
             {
                 return false;
             }
@@ -10340,7 +10384,7 @@ fn content(
             );
             None
         }
-        Content::DisappearingTimer { .. } => {
+        Content::DisappearingTimer { .. } | Content::GroupEvent { .. } => {
             // Drawn as a centred system row by `bubble`, which returns before
             // the bubble is built. This arm only keeps the match exhaustive.
             None

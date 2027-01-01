@@ -20,6 +20,29 @@ use super::*;
 pub(super) const WASA_ROOTS_RECOVERED: &str = "wasa_roots_recovered_v1";
 
 impl Worker {
+    /// Sends the bot key status Settings shows. Outcomes and times only;
+    /// no key material ever crosses to the interface.
+    pub(super) fn emit_bot_key_status(&self) {
+        self.emit(Event::BotKeyStatus(self.bot_key_status));
+    }
+
+    /// A `regular_high` replay beside a bot send finished.
+    pub(super) fn bot_key_replayed(&mut self, complete: bool) {
+        self.bot_key_status.replay_running = false;
+        self.bot_key_status.last_replay_at = Some(crate::util::now());
+        self.bot_key_status.last_replay_ok = Some(complete);
+        self.emit_bot_key_status();
+    }
+
+    /// The last message to a bot finished sending.
+    pub(super) fn bot_send_finished(&mut self, error: Option<&str>) {
+        self.bot_key_status.last_bot_send_at = Some(crate::util::now());
+        self.bot_key_status.last_bot_send_ok = Some(error.is_none());
+        self.bot_key_status.last_bot_send_missing_key =
+            error.is_some_and(super::wasa_secret_missing);
+        self.emit_bot_key_status();
+    }
+
     /// Replays `regular_high` once for an upgraded archive so any existing
     /// WASA root secret reaches `session.db` before incoming bot replies fail,
     /// or fulfills a bot-failure replay that was deferred while connecting.
@@ -64,6 +87,8 @@ impl Worker {
             return;
         };
         self.wasa_roots_recovering = true;
+        self.bot_key_status.replay_running = true;
+        self.emit_bot_key_status();
         log::info!("recovering Muse/WASA bot keys from the phone");
         let commands = self.commands.clone();
         let generation = self.privacy_generation;
@@ -95,6 +120,7 @@ impl Worker {
             return;
         }
         self.wasa_roots_recovering = false;
+        self.bot_key_replayed(complete);
         if !complete {
             log::warn!("Muse/WASA bot keys not recovered yet; retrying on the next connection");
             if self.wasa_bot_failure_pending && !self.wasa_bot_failure_resynced {
@@ -202,6 +228,34 @@ mod tests {
         );
         assert!(told.contains("Meta AI"), "{told}");
         assert!(!told.contains("WASA"), "{told}");
+    }
+
+    #[test]
+    fn bot_key_status_records_replays_and_bot_sends() {
+        let (mut worker, events, _inbox, _wa) = worker();
+        assert_eq!(worker.bot_key_status, BotKeyStatus::default());
+
+        worker.bot_key_replayed(true);
+        assert_eq!(worker.bot_key_status.last_replay_ok, Some(true));
+        assert!(worker.bot_key_status.last_replay_at.is_some());
+        assert!(!worker.bot_key_status.replay_running);
+
+        worker.bot_send_finished(Some(
+            "missing active WASA root secret for 1807055946647697@bot",
+        ));
+        assert_eq!(worker.bot_key_status.last_bot_send_ok, Some(false));
+        assert!(worker.bot_key_status.last_bot_send_missing_key);
+
+        worker.bot_send_finished(None);
+        assert_eq!(worker.bot_key_status.last_bot_send_ok, Some(true));
+        assert!(!worker.bot_key_status.last_bot_send_missing_key);
+
+        // Every change reached the interface for Settings.
+        let sent = events
+            .try_iter()
+            .filter(|event| matches!(event, Event::BotKeyStatus(_)))
+            .count();
+        assert_eq!(sent, 3);
     }
 
     #[test]

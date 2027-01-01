@@ -34,6 +34,25 @@ pub enum MessageRemovalOutcome {
     Uncertain,
 }
 
+/// What Settings shows about the bot (Muse / Meta AI) key: when the phone's
+/// `regular_high` collection was last replayed to refresh it and how the
+/// last message to a bot went. Times and outcomes only, never key material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BotKeyStatus {
+    /// A replay is running now.
+    pub replay_running: bool,
+    /// When the last replay finished (Unix seconds).
+    pub last_replay_at: Option<i64>,
+    /// Whether that replay completed.
+    pub last_replay_ok: Option<bool>,
+    /// When the last message to a bot finished sending (Unix seconds).
+    pub last_bot_send_at: Option<i64>,
+    /// Whether that send was accepted.
+    pub last_bot_send_ok: Option<bool>,
+    /// That send failed because no bot key is installed on this computer.
+    pub last_bot_send_missing_key: bool,
+}
+
 /// Phone-link state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkStatus {
@@ -110,6 +129,7 @@ mod tests {
             dirs.as_account(),
             crate::i18n::Locale::default(),
             super::Waker::default(),
+            false,
         );
         assert!(!dirs.session_db().exists());
         assert!(!dirs.archive_db().exists());
@@ -804,6 +824,12 @@ pub enum Command {
         generation: u64,
         complete: bool,
     },
+    /// Internal: a `regular_high` replay run beside a bot send (before a
+    /// Muse prompt, or after a missing-key failure) finished. Feeds the
+    /// bot key status in Settings.
+    BotKeyReplayed {
+        complete: bool,
+    },
     /// Internal: a favorite from the phone finished downloading.
     FavoriteFetched {
         hash: String,
@@ -977,6 +1003,9 @@ pub enum Command {
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
+    /// Log in with the Android profile (anti view-once) or the desktop/web
+    /// one. The login payload is built at connect, so a change reconnects.
+    SetAndroidProfile(bool),
     /// The machine woke up from sleep: a link open across it can still look
     /// established while nothing arrives, so reconnect it now.
     Resumed,
@@ -1741,6 +1770,8 @@ pub enum Event {
         online: bool,
         last_seen: Option<i64>,
     },
+    /// The bot key status Settings shows changed.
+    BotKeyStatus(BotKeyStatus),
     Avatar {
         id: String,
         full: bool,
@@ -2215,7 +2246,15 @@ impl Backend {
     /// `locale` is the interface's language from the first moment: the worker
     /// opens the archive and links before it reads its first command, and it
     /// may have to say why that failed.
-    pub fn spawn(dirs: AccountDirs, locale: crate::i18n::Locale, waker: Waker) -> Self {
+    /// `android_profile` is read from Settings before the worker starts:
+    /// the login payload is built on the first connect, before any command
+    /// could carry the choice.
+    pub fn spawn(
+        dirs: AccountDirs,
+        locale: crate::i18n::Locale,
+        waker: Waker,
+        android_profile: bool,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2231,8 +2270,16 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     if started.await.is_ok() {
-                        worker::run(dirs, locale, event_tx, worker_commands, command_rx, waker)
-                            .await;
+                        worker::run(
+                            dirs,
+                            locale,
+                            event_tx,
+                            worker_commands,
+                            command_rx,
+                            waker,
+                            android_profile,
+                        )
+                        .await;
                     }
                 });
                 runtime.shutdown_timeout(Duration::from_secs(3));

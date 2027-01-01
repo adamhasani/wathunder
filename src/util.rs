@@ -294,6 +294,14 @@ fn time_of_day(hour: i8, minute: i8, twelve_hour: bool) -> String {
     }
 }
 
+/// Local date and time such as "2027-01-01 05:41", for a status line that
+/// may describe yesterday.
+pub fn stamp(unix_seconds: i64) -> String {
+    zoned(unix_seconds)
+        .map(|when| when.strftime("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
 /// Local message time such as "14:05".
 pub fn clock(unix_seconds: i64) -> String {
     zoned(unix_seconds)
@@ -1947,10 +1955,7 @@ mod tests {
         assert_eq!(alpha(32, 4), 0, "the black face is cut out");
         assert!(alpha(32, 19) > 200, "the bubble outline stays");
         assert_eq!(alpha(20, 32), 0, "inside the bubble is cut out");
-        assert!(
-            (24..40).any(|x| alpha(x, 32) > 200),
-            "the bolt stays"
-        );
+        assert!((24..40).any(|x| alpha(x, 32) > 200), "the bolt stays");
         assert!(
             template
                 .as_chunks::<4>()

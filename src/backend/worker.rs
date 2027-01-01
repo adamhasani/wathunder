@@ -9532,6 +9532,27 @@ impl Worker {
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
             Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
+            Command::TranslateMessage {
+                chat,
+                message,
+                text,
+                target,
+            } => self.translate_message(chat, message, text, target),
+            Command::MessageTranslated {
+                chat,
+                message,
+                target,
+                result,
+            } => {
+                if let Some(done) = &result {
+                    let _ = self.archive.put_translation(&chat, &message, &target, done);
+                }
+                self.emit(Event::Translation {
+                    chat,
+                    message,
+                    result,
+                });
+            }
             Command::SendContact {
                 chat,
                 contact,
@@ -12502,6 +12523,29 @@ impl Worker {
         }));
     }
 
+    /// Translates one message, WeChat style. The archive cache answers
+    /// first; only a miss sends the text to a free translation service.
+    fn translate_message(&mut self, chat: ChatId, message: String, text: String, target: String) {
+        if let Ok(Some(done)) = self.archive.translation(&chat, &message, &target) {
+            self.emit(Event::Translation {
+                chat,
+                message,
+                result: Some(done),
+            });
+            return;
+        }
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = crate::translate::translate(&text, &target).await;
+            let _ = commands.send(Command::MessageTranslated {
+                chat,
+                message,
+                target,
+                result,
+            });
+        });
+    }
+
     /// Sends a contact card for one of the reader's contacts. It carries the
     /// name as it is shown here and the number, which is all WhatsApp needs to
     /// let the receiver save the contact or message them.
@@ -13104,6 +13148,14 @@ impl Worker {
         }
         if before.is_none() {
             self.emit_pins(&chat);
+            if let Ok(rows) = self.archive.translations(&chat)
+                && !rows.is_empty()
+            {
+                self.emit(Event::Translations {
+                    chat: chat.clone(),
+                    rows,
+                });
+            }
         }
         if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Group {
             // Force group metadata when opening a group.

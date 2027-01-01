@@ -126,6 +126,9 @@ pub struct Account {
     pub location_draft: String,
     pub poll_creating: bool,
     pub poll_voting: HashSet<(ChatId, String)>,
+    /// Message translations shown under the original words, by chat and
+    /// message. Filled from the archive cache when a chat opens.
+    pub translations: HashMap<(ChatId, String), crate::translate::Translation>,
     pub contact_edit: Option<(String, String)>,
     pub new_contact_phone: String,
     pub new_contact_name: String,
@@ -343,6 +346,7 @@ impl Account {
             location_draft: String::new(),
             poll_creating: false,
             poll_voting: HashSet::new(),
+            translations: HashMap::new(),
             contact_edit: None,
             new_contact_phone: String::new(),
             new_contact_name: String::new(),

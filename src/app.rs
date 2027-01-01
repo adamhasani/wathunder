@@ -5098,6 +5098,26 @@ impl App {
                 }
             }
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
+            Event::Translation {
+                chat,
+                message,
+                result,
+            } => {
+                let state = match result {
+                    Some(done) => crate::translate::Translation::Done(done),
+                    None => crate::translate::Translation::Failed,
+                };
+                self.translations.insert((chat, message), state);
+            }
+            Event::Translations { chat, rows } => {
+                for (message, target, done) in rows {
+                    if target == self.settings.translation_target {
+                        self.translations
+                            .entry((chat.clone(), message))
+                            .or_insert(crate::translate::Translation::Done(done));
+                    }
+                }
+            }
             Event::Call(update) => self.handle_call_update(*update),
             Event::PhoneOnlyCall(update) => self.handle_phone_only_call(*update),
             Event::CallDevices(devices) => {
@@ -10569,6 +10589,26 @@ impl App {
             Action::CopyText(text) => {
                 ctx.copy_text(text);
                 self.toast(crate::i18n::gettext(self.locale, "Copied"));
+            }
+            Action::TranslateMessage {
+                chat,
+                message,
+                text,
+            } => {
+                self.translations.insert(
+                    (chat.clone(), message.clone()),
+                    crate::translate::Translation::Pending,
+                );
+                let target = self.settings.translation_target.clone();
+                self.backend.send(Command::TranslateMessage {
+                    chat,
+                    message,
+                    text,
+                    target,
+                });
+            }
+            Action::HideTranslation { chat, message } => {
+                self.translations.remove(&(chat, message));
             }
             Action::CopyImage(path) => {
                 self.backend.send(Command::PrepareClipboardImage(path));

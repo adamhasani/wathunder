@@ -455,6 +455,10 @@ fn blur_intensity_default() -> f32 {
     0.5
 }
 
+fn translation_target_default() -> String {
+    crate::translate::DEFAULT_TARGET.to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -609,6 +613,11 @@ pub struct Settings {
     /// view-once media may arrive as a placeholder. Changing it reconnects.
     #[serde(default)]
     pub android_profile: bool,
+    /// Language message translations land in (WeChat style, under the
+    /// original words). Translating sends that message's text to a free
+    /// translation service; nothing is sent until Translate is picked.
+    #[serde(default = "translation_target_default")]
+    pub translation_target: String,
     /// Ask GitHub hourly whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
@@ -826,6 +835,7 @@ impl Default for Settings {
             proxy: String::new(),
             remembered_call_proxy: None,
             android_profile: false,
+            translation_target: crate::translate::DEFAULT_TARGET.to_owned(),
             check_for_updates: true,
             download_updates_automatically: false,
             save_contacts_to_phone: true,

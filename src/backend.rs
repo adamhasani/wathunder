@@ -305,6 +305,21 @@ pub enum Command {
     FetchLinkPreview {
         url: String,
     },
+    /// Translates one message into `target`; answered by
+    /// [`Event::Translation`]. The archive cache answers first.
+    TranslateMessage {
+        chat: ChatId,
+        message: String,
+        text: String,
+        target: String,
+    },
+    /// Internal: a translation fetch finished; cache and emit it.
+    MessageTranslated {
+        chat: ChatId,
+        message: String,
+        target: String,
+        result: Option<crate::translate::Translated>,
+    },
     SendLocation {
         chat: ChatId,
         latitude: f64,
@@ -1604,6 +1619,17 @@ pub enum Event {
     LinkPreview {
         url: String,
         preview: Option<crate::model::ComposedPreview>,
+    },
+    /// One message's translation, or `None` when it failed.
+    Translation {
+        chat: ChatId,
+        message: String,
+        result: Option<crate::translate::Translated>,
+    },
+    /// A chat's cached translations, sent when it opens.
+    Translations {
+        chat: ChatId,
+        rows: Vec<(String, String, crate::translate::Translated)>,
     },
     InteractiveReplyState {
         chat: ChatId,

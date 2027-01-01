@@ -3043,6 +3043,8 @@ struct View<'a> {
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
+    /// Translations shown under their messages, by chat and message.
+    translations: Option<&'a HashMap<(ChatId, String), crate::translate::Translation>>,
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3555,6 +3557,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
             .then_some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
+        translations: Some(&app.translations),
     };
     let mut actions = Vec::new();
     let mut anchored = false;
@@ -6679,6 +6682,58 @@ fn bubble_frame(
                 None => content(ui, view, message, cap, reserve, actions),
             }
         };
+        // The translation, under the original words, WeChat style.
+        if album.is_none()
+            && let Some(state) = view
+                .translations
+                .and_then(|rows| rows.get(&(view.chat.id.clone(), message.id.clone())))
+        {
+            let width = settled.unwrap_or(cap);
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                ui.add(egui::Separator::default().spacing(2.0));
+                match state {
+                    crate::translate::Translation::Pending => {
+                        widgets::rich_text(
+                            ui,
+                            &crate::i18n::gettext(view.locale, "Translating…"),
+                            theme::regular(12.5),
+                            palette.secondary,
+                        );
+                    }
+                    crate::translate::Translation::Failed => {
+                        widgets::rich_text(
+                            ui,
+                            &crate::i18n::gettext(
+                                view.locale,
+                                "Translation failed. Right-click to try again.",
+                            ),
+                            theme::regular(12.5),
+                            palette.secondary,
+                        );
+                    }
+                    crate::translate::Translation::Done(done) => {
+                        let label = match &done.source {
+                            Some(source) => format!(
+                                "{} · {}",
+                                crate::i18n::gettext(view.locale, "Translated"),
+                                source.to_uppercase()
+                            ),
+                            None => crate::i18n::gettext(view.locale, "Translated").into_owned(),
+                        };
+                        widgets::rich_text(ui, &label, theme::semibold(11.0), palette.secondary);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&done.text)
+                                    .font(theme::regular(BODY_SIZE))
+                                    .color(palette.text),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+            });
+        }
         if over_picture && let Some(picture) = slot {
             footer_over_picture(ui, view, message, picture, starred, pinned, actions);
         } else if album.is_some_and(album_time_over_picture)
@@ -8654,6 +8709,7 @@ pub(crate) fn list_menu(
         account_receipts_off: app.account_receipts_off,
         copy_rows: Some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
+        translations: Some(&app.translations),
         selecting: false,
         motion_playing: None,
         starred: marks.starred.then_some(&stars),
@@ -9104,6 +9160,43 @@ fn context_menu(
         actions.push(Action::CopyText(
             selected.unwrap_or_else(|| markup::source(&text, &mentions)),
         ));
+    }
+    // WeChat style: the translation lands under the original words.
+    if let Some(text) = translatable_text(&message.content) {
+        let shown = view.translations.is_some_and(|rows| {
+            matches!(
+                rows.get(&(chat.clone(), message.id.clone())),
+                Some(
+                    crate::translate::Translation::Done(_)
+                        | crate::translate::Translation::Pending
+                )
+            )
+        });
+        if shown {
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::EyeOff),
+                &crate::i18n::gettext(view.locale, "Hide translation"),
+            ) {
+                actions.push(Action::HideTranslation {
+                    chat: chat.clone(),
+                    message: message.id.clone(),
+                });
+            }
+        } else if widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::MessageCircle),
+            &crate::i18n::gettext(view.locale, "Translate"),
+        ) {
+            let mentions = mentions_of(view, message);
+            actions.push(Action::TranslateMessage {
+                chat: chat.clone(),
+                message: message.id.clone(),
+                text: markup::plain(&text, &mentions),
+            });
+        }
     }
     let age = view.now - message.timestamp;
     let editable = message.from_me && message.content.editable_text().is_some();
@@ -9600,6 +9693,18 @@ fn copyable_text(content: &Content) -> Option<String> {
         Content::Contact { vcard, .. } => Some(vcard.clone()),
         _ => None,
     }
+}
+
+/// What Translate sends: the text or caption, never a card or coordinates.
+fn translatable_text(content: &Content) -> Option<String> {
+    match content {
+        Content::Text { text, .. } | Content::Interactive { text, .. } => Some(text.clone()),
+        Content::Image { caption, .. }
+        | Content::Video { caption, .. }
+        | Content::Document { caption, .. } => caption.clone(),
+        _ => None,
+    }
+    .filter(|text| !text.trim().is_empty())
 }
 
 /// What C copies from the focused message: what the menu's first copy item
@@ -16769,6 +16874,7 @@ END:VCARD"
             account_receipts_off: false,
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
+            translations: None,
             selecting: false,
             motion_playing: None,
             starred: None,
@@ -17794,6 +17900,7 @@ mod reaction_tests {
             account_receipts_off: false,
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
+            translations: None,
             selecting: false,
             motion_playing: None,
             starred: None,

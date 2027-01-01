@@ -4471,6 +4471,17 @@ pub enum Action {
         proxy: Option<crate::proxy::CallProxyKey>,
     },
     CopyText(String),
+    /// Translates one message's text under its own words, WeChat style.
+    TranslateMessage {
+        chat: ChatId,
+        message: String,
+        text: String,
+    },
+    /// Hides a message's translation again.
+    HideTranslation {
+        chat: ChatId,
+        message: String,
+    },
     CopyImage(PathBuf),
     /// Copies a downloaded file (such as a video) to the system clipboard's file list.
     CopyFile(PathBuf),

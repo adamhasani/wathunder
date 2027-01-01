@@ -664,6 +664,14 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.iphone_emoji,
     );
+    chats.row(
+        translated(locale, "Translate messages into"),
+        translated(
+            locale,
+            "Right-click a message and pick Translate; the translation shows under the original words, like WeChat. That message's text is sent to a free translation service (Google, then MyMemory) only when you ask, and the result is cached here. Free services have daily limits.",
+        ),
+        translation_picker,
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(
@@ -1559,6 +1567,33 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
             for locale in Locale::ALL {
                 if theme_option(ui, &palette, locale.label(), selected == Some(locale)) {
                     app.actions.push(Action::SetInterfaceLanguage(Some(locale)));
+                }
+            }
+        },
+    );
+    let response = response.bidi_selected(&label);
+    theme::reveal_focus(&response);
+}
+
+fn translation_picker(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let selected = app.settings.translation_target.clone();
+    let label = crate::translate::LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == selected)
+        .map(|(_, name)| (*name).to_owned())
+        .unwrap_or_else(|| selected.clone());
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt("translation_target")
+            .selected_text(crate::bidi::atom(label.as_str()))
+            .width(200.0_f32.min(ui.available_width())),
+        |ui| {
+            for (code, name) in crate::translate::LANGUAGES {
+                if theme_option(ui, &palette, name, selected == *code) {
+                    app.settings.translation_target = (*code).to_owned();
+                    app.translations.clear();
+                    app.actions.push(Action::SettingsChanged);
                 }
             }
         },

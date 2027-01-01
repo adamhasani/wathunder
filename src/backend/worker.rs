@@ -66,6 +66,7 @@ mod new_group;
 mod poll_history;
 mod polls;
 mod prefetch;
+mod profile_sync;
 mod star_recovery;
 mod statuses;
 mod sticker_pace;
@@ -5393,6 +5394,8 @@ impl Worker {
                 self.recover_favorites();
                 self.recover_first_names();
                 self.ask_bot_names();
+                self.sync_profiles();
+                self.subscribe_recent_presence();
                 self.recover_stars();
                 self.wasa_bot_failure_resynced = false;
                 self.wasa_replayed_connection = false;
@@ -5582,6 +5585,10 @@ impl Worker {
             }
             E::Receipt(receipt) => self.on_receipt(receipt),
             E::ChatPresence(presence) => {
+                // Which state arrived, never whose: the log is attached
+                // to bug reports, and "no typing shown" needs this line
+                // to tell a missing stanza from a missing subscription.
+                log::info!("chatstate received: {:?}", presence.state);
                 self.learn_source(&presence.source);
                 // Match WhatsApp: only other participants appear as typing,
                 // including when our presence arrives from a linked device.
@@ -9890,6 +9897,9 @@ impl Worker {
                 id,
                 name,
             } => self.muse_name(generation, id, name),
+            Command::ProfilePictures { session, pictures } => {
+                self.profile_pictures(session, pictures)
+            }
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
             Command::WasaRootsRecovered {
                 generation,
@@ -13057,7 +13067,13 @@ impl Worker {
             // Force group metadata when opening a group.
             self.request_group_info(&chat, false);
         }
-        if before.is_none() && ChatKind::from_id(&chat) == ChatKind::Direct && chat != self.me() {
+        if before.is_none()
+            && ChatKind::from_id(&chat) != ChatKind::Broadcast
+            && chat != self.me()
+        {
+            // Direct chats and groups alike: presence subscription is
+            // what brings chatstate (typing / recording) for the header,
+            // and a group's typing never arrived without it.
             self.subscribe_presence(chat);
         }
     }

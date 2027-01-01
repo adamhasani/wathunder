@@ -168,10 +168,11 @@ impl Worker {
             let Ok(Some(chat)) = self.archive.chat(&id) else {
                 continue;
             };
-            if needs_bot_name(&chat)
-                && chat.name != name
-                && self.archive.rename_chat(&id, name).is_ok()
-            {
+            // The profile is the bot's current name, as WhatsApp Web
+            // shows it: follow a rename there too, not only the first
+            // naming. A saved contact name still outranks it in the
+            // interface, so the chat row may take the profile's.
+            if chat.name != name && self.archive.rename_chat(&id, name).is_ok() {
                 self.emit_chat(&id);
             }
         }

@@ -1345,6 +1345,13 @@ pub enum Command {
         /// WhatsApp refused it for asking too fast.
         limited: bool,
     },
+    /// Internal: the picture ids the server named for our own account and
+    /// the recent direct chats (`profile_sync`); the flag marks an answer
+    /// that errored and says nothing.
+    ProfilePictures {
+        session: u64,
+        pictures: Vec<(String, Option<String>, bool)>,
+    },
     /// Internal account about-text result, for the account session that asked.
     MeInfo {
         session: u64,

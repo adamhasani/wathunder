@@ -2231,14 +2231,15 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 };
                 if review_send.is_none() {
                 last_line(ui, line, |ui| if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
+                    // An empty composer changes the send button to record:
+                    // WhatsApp's filled green microphone, impossible to miss.
                     if theme::circle_button(
                         ui,
                         Icon::Mic,
                         button_width,
-                        fill,
-                        hover,
-                        palette.secondary,
+                        palette.accent,
+                        palette.accent_hover,
+                        palette.on_accent,
                         crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
                     )
                     .tab_stop(Stop::Send)
@@ -2549,6 +2550,10 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
                 if widgets::menu_item(ui, &app.palette, Some(Icon::Contact), &send_contact) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::SendContact(chat.id.clone())));
+                }
+                let voice_message = crate::i18n::gettext(app.locale, "Voice message");
+                if widgets::menu_item(ui, &app.palette, Some(Icon::Mic), &voice_message) {
+                    app.actions.push(Action::StartRecording);
                 }
                 let create_poll = crate::i18n::gettext(app.locale, "Create poll");
                 if widgets::menu_item(ui, &app.palette, Some(Icon::ListChecks), &create_poll) {

@@ -5,7 +5,10 @@
 //! page reads one list per poster: a ring marks a poster with something new,
 //! and opening one marks their posts viewed here and on WhatsApp.
 
-use egui::{Align, Color32, Frame, Key, Layout, Margin, Rect, RichText, Sense, Vec2, pos2, vec2};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, Sense, Stroke,
+    Vec2, pos2, vec2,
+};
 
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _, TextEditExt as _};
@@ -1537,19 +1540,55 @@ fn audience_picker(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) 
         return;
     }
     let locale = app.locale;
-    let mut open = true;
     let mut close = false;
     let mut save = false;
     let mut draft = app.status_audience_draft.clone();
     let mut search_text = app.status_audience_search.clone();
     let saving = app.status_audience_saving;
     let palette = app.palette;
+    // An opaque panel centred on the window, like the update dialog: the
+    // default window frame is Liquid Glass in the iPhone theme, which left
+    // this picker translucent, clipped at the top, and tall enough that
+    // its Save button fell off the bottom.
+    let frame = Frame::new()
+        .fill(palette.overlay)
+        .stroke(Stroke::new(1.0, palette.outline))
+        .corner_radius(CornerRadius::same(theme::RADIUS + 4))
+        .inner_margin(Margin::same(20))
+        .shadow(palette.modal_shadow());
     egui::Window::new(gettext(locale, "Who can see my status").as_ref())
+        .id(egui::Id::unique("wathunder-status-audience"))
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .default_width(360.0)
-        .open(&mut open)
+        .auto_sized()
+        .frame(frame)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ui.ctx(), |ui| {
+            ui.set_width(360.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(240.0)));
+            ui.horizontal(|ui| {
+                theme::text(
+                    ui,
+                    gettext(locale, "Who can see my status"),
+                    theme::bold(17.0),
+                    palette.text,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(
+                        ui,
+                        Icon::X,
+                        18.0,
+                        palette.secondary,
+                        palette.text,
+                        &gettext(locale, "Cancel"),
+                    )
+                    .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
             let draft = &mut draft;
             for (mode, label) in [
                 (StatusAudienceMode::Contacts, gettext(locale, "My contacts")),
@@ -1621,7 +1660,9 @@ fn audience_picker(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) 
                 people
                     .retain(|(_, name)| search.is_empty() || name.to_lowercase().contains(&search));
                 egui::ScrollArea::vertical()
-                    .max_height(260.0)
+                    .max_height(
+                        (ui.ctx().content_rect().height() - 380.0).clamp(110.0, 260.0),
+                    )
                     .show(ui, |ui| {
                         for (id, name) in people {
                             let mut checked = chosen.contains(&id);
@@ -1654,18 +1695,34 @@ fn audience_picker(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) 
                     palette.secondary,
                 );
             }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(
-                        !restricted_empty && !saving,
-                        egui::Button::new(gettext(locale, "Save").as_ref()),
+                    .add_sized(
+                        [96.0, 42.0],
+                        egui::Button::new(gettext(locale, "Cancel").as_ref()),
                     )
                     .clicked()
                 {
-                    save = true;
-                }
-                if ui.button(gettext(locale, "Cancel").as_ref()).clicked() {
                     close = true;
+                }
+                let save_width = (ui.available_width() - 8.0).max(120.0);
+                if ui
+                    .add_enabled_ui(!restricted_empty && !saving, |ui| {
+                        ui.add_sized(
+                            [save_width, 42.0],
+                            egui::Button::new(
+                                RichText::new(gettext(locale, "Save").as_ref())
+                                    .color(palette.on_accent)
+                                    .size(15.0),
+                            )
+                            .fill(palette.accent),
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    save = true;
                 }
             });
         });
@@ -1674,7 +1731,7 @@ fn audience_picker(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) 
     if save {
         actions.push(Action::SetStatusAudience(app.status_audience_draft.clone()));
         app.status_audience_open = false;
-    } else if !open || close {
+    } else if close {
         app.status_audience_open = false;
     }
 }

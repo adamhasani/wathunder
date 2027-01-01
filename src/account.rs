@@ -129,6 +129,10 @@ pub struct Account {
     /// Message translations shown under the original words, by chat and
     /// message. Filled from the archive cache when a chat opens.
     pub translations: HashMap<(ChatId, String), crate::translate::Translation>,
+    /// Voice-note transcripts shown under their player, by chat and message.
+    pub transcripts: HashMap<(ChatId, String), crate::translate::Translation>,
+    /// Voice notes asked to transcribe before their download finished.
+    pub transcribe_waiting: HashSet<(ChatId, String)>,
     pub contact_edit: Option<(String, String)>,
     pub new_contact_phone: String,
     pub new_contact_name: String,
@@ -347,6 +351,8 @@ impl Account {
             poll_creating: false,
             poll_voting: HashSet::new(),
             translations: HashMap::new(),
+            transcripts: HashMap::new(),
+            transcribe_waiting: HashSet::new(),
             contact_edit: None,
             new_contact_phone: String::new(),
             new_contact_name: String::new(),

@@ -672,6 +672,14 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         translation_picker,
     );
+    chats.row(
+        translated(locale, "Voice-note transcripts"),
+        translated(
+            locale,
+            "The Transcribe button under a voice note runs Whisper on this computer: the audio never leaves it. The multilingual model (about 60 MB) downloads once from Hugging Face. It detects Indonesian, English, Mandarin and more, and mishears names and noisy speech sometimes.",
+        ),
+        |_ui, _app| {},
+    );
     chats.account_toggle(
         translated(locale, "Download files automatically"),
         translated(

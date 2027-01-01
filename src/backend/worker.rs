@@ -9538,6 +9538,25 @@ impl Worker {
                 text,
                 target,
             } => self.translate_message(chat, message, text, target),
+            Command::TranscribeVoice {
+                chat,
+                message,
+                path,
+            } => self.transcribe_voice(chat, message, path),
+            Command::VoiceTranscribed {
+                chat,
+                message,
+                result,
+            } => {
+                if let Some(done) = &result {
+                    let _ = self.archive.put_transcript(&chat, &message, done);
+                }
+                self.emit(Event::Transcript {
+                    chat,
+                    message,
+                    result,
+                });
+            }
             Command::MessageTranslated {
                 chat,
                 message,
@@ -12546,6 +12565,29 @@ impl Worker {
         });
     }
 
+    /// Transcribes one voice note locally with whisper.cpp. The archive
+    /// cache answers first; the model downloads once into the cache.
+    fn transcribe_voice(&mut self, chat: ChatId, message: String, path: std::path::PathBuf) {
+        if let Ok(Some(done)) = self.archive.transcript(&chat, &message) {
+            self.emit(Event::Transcript {
+                chat,
+                message,
+                result: Some(done),
+            });
+            return;
+        }
+        let cache = self.dirs.cache.clone();
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let result = crate::transcribe::transcribe(&cache, &path).await;
+            let _ = commands.send(Command::VoiceTranscribed {
+                chat,
+                message,
+                result,
+            });
+        });
+    }
+
     /// Sends a contact card for one of the reader's contacts. It carries the
     /// name as it is shown here and the number, which is all WhatsApp needs to
     /// let the receiver save the contact or message them.
@@ -13152,6 +13194,14 @@ impl Worker {
                 && !rows.is_empty()
             {
                 self.emit(Event::Translations {
+                    chat: chat.clone(),
+                    rows,
+                });
+            }
+            if let Ok(rows) = self.archive.transcripts(&chat)
+                && !rows.is_empty()
+            {
+                self.emit(Event::Transcripts {
                     chat: chat.clone(),
                     rows,
                 });

@@ -4477,6 +4477,18 @@ pub enum Action {
         message: String,
         text: String,
     },
+    /// Transcribes a voice note under its player. `path` is the
+    /// downloaded file; without one the note downloads first.
+    TranscribeVoice {
+        chat: ChatId,
+        message: String,
+        path: Option<PathBuf>,
+    },
+    /// Hides a voice note's transcript again.
+    HideTranscript {
+        chat: ChatId,
+        message: String,
+    },
     /// Hides a message's translation again.
     HideTranslation {
         chat: ChatId,

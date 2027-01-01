@@ -5109,6 +5109,24 @@ impl App {
                 };
                 self.translations.insert((chat, message), state);
             }
+            Event::Transcript {
+                chat,
+                message,
+                result,
+            } => {
+                let state = match result {
+                    Some(done) => crate::translate::Translation::Done(done),
+                    None => crate::translate::Translation::Failed,
+                };
+                self.transcripts.insert((chat, message), state);
+            }
+            Event::Transcripts { chat, rows } => {
+                for (message, done) in rows {
+                    self.transcripts
+                        .entry((chat.clone(), message))
+                        .or_insert(crate::translate::Translation::Done(done));
+                }
+            }
             Event::Translations { chat, rows } => {
                 for (message, target, done) in rows {
                     if target == self.settings.translation_target {
@@ -5782,6 +5800,24 @@ impl App {
                         }
                     }
                     self.reload_lists();
+                }
+                // A voice note asked to transcribe before it downloaded:
+                // its file arriving starts the transcription.
+                if self
+                    .transcribe_waiting
+                    .contains(&(message.chat.clone(), message.id.clone()))
+                    && let Some(path) = message
+                        .content
+                        .media()
+                        .and_then(|media| media.path.clone())
+                {
+                    self.transcribe_waiting
+                        .remove(&(message.chat.clone(), message.id.clone()));
+                    self.backend.send(Command::TranscribeVoice {
+                        chat: message.chat.clone(),
+                        message: message.id.clone(),
+                        path,
+                    });
                 }
                 let mut restamped = None;
                 if let Some(conversation) = self.conversations.get_mut(&message.chat)
@@ -10606,6 +10642,37 @@ impl App {
                     text,
                     target,
                 });
+            }
+            Action::TranscribeVoice {
+                chat,
+                message,
+                path,
+            } => {
+                self.transcripts.insert(
+                    (chat.clone(), message.clone()),
+                    crate::translate::Translation::Pending,
+                );
+                match path {
+                    Some(path) => self.backend.send(Command::TranscribeVoice {
+                        chat,
+                        message,
+                        path,
+                    }),
+                    None => {
+                        self.transcribe_waiting
+                            .insert((chat.clone(), message.clone()));
+                        self.backend.send(Command::Download {
+                            manual: true,
+                            hd: false,
+                            card: None,
+                            chat,
+                            message,
+                        });
+                    }
+                }
+            }
+            Action::HideTranscript { chat, message } => {
+                self.transcripts.remove(&(chat, message));
             }
             Action::HideTranslation { chat, message } => {
                 self.translations.remove(&(chat, message));

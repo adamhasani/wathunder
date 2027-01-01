@@ -127,6 +127,8 @@ rand = "0.10"
 # aws-lc-rs provider: `proxy::https_ready` installs ring's, which ureq and the
 # protocol already use.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "socks"] }
+# Local voice-note transcription (whisper.cpp); the model downloads once.
+whisper-rs = { version = "0.16", default-features = false }
 # The TLS stack behind reqwest, ureq and the protocol, for its ring provider.
 # Already in the tree at this version.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

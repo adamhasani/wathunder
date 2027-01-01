@@ -3045,6 +3045,8 @@ struct View<'a> {
     download_progress: Option<&'a HashMap<String, u8>>,
     /// Translations shown under their messages, by chat and message.
     translations: Option<&'a HashMap<(ChatId, String), crate::translate::Translation>>,
+    /// Voice-note transcripts shown under their player.
+    transcripts: Option<&'a HashMap<(ChatId, String), crate::translate::Translation>>,
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3558,6 +3560,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             .then_some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
         translations: Some(&app.translations),
+        transcripts: Some(&app.transcripts),
     };
     let mut actions = Vec::new();
     let mut anchored = false;
@@ -6734,6 +6737,85 @@ fn bubble_frame(
                 }
             });
         }
+        // Voice notes: a Transcribe button, and its transcript under the
+        // player once made (locally, with whisper.cpp).
+        if album.is_none()
+            && let Content::Audio {
+                media,
+                voice_note: true,
+                ..
+            } = &message.content
+        {
+            let state = view
+                .transcripts
+                .and_then(|rows| rows.get(&(view.chat.id.clone(), message.id.clone())));
+            let width = settled.unwrap_or(cap);
+            ui.scope(|ui| {
+                ui.set_max_width(width);
+                match state {
+                    None => {
+                        if ui
+                            .small_button(
+                                crate::i18n::gettext(view.locale, "Transcribe").as_ref(),
+                            )
+                            .clicked()
+                        {
+                            actions.push(Action::TranscribeVoice {
+                                chat: view.chat.id.clone(),
+                                message: message.id.clone(),
+                                path: media.path.clone(),
+                            });
+                        }
+                    }
+                    Some(crate::translate::Translation::Pending) => {
+                        widgets::rich_text(
+                            ui,
+                            &crate::i18n::gettext(
+                                view.locale,
+                                "Transcribing on this computer…",
+                            ),
+                            theme::regular(12.5),
+                            palette.secondary,
+                        );
+                    }
+                    Some(crate::translate::Translation::Failed) => {
+                        if ui
+                            .small_button(
+                                crate::i18n::gettext(
+                                    view.locale,
+                                    "Transcription failed. Try again",
+                                )
+                                .as_ref(),
+                            )
+                            .clicked()
+                        {
+                            actions.push(Action::TranscribeVoice {
+                                chat: view.chat.id.clone(),
+                                message: message.id.clone(),
+                                path: media.path.clone(),
+                            });
+                        }
+                    }
+                    Some(crate::translate::Translation::Done(done)) => {
+                        ui.add(egui::Separator::default().spacing(2.0));
+                        widgets::rich_text(
+                            ui,
+                            &crate::i18n::gettext(view.locale, "Transcript"),
+                            theme::semibold(11.0),
+                            palette.secondary,
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&done.text)
+                                    .font(theme::regular(BODY_SIZE))
+                                    .color(palette.text),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+            });
+        }
         if over_picture && let Some(picture) = slot {
             footer_over_picture(ui, view, message, picture, starred, pinned, actions);
         } else if album.is_some_and(album_time_over_picture)
@@ -8710,6 +8792,7 @@ pub(crate) fn list_menu(
         copy_rows: Some(app.copy_rows.as_ref()),
         download_progress: app.download_progress.get(&chat.id),
         translations: Some(&app.translations),
+        transcripts: Some(&app.transcripts),
         selecting: false,
         motion_playing: None,
         starred: marks.starred.then_some(&stars),
@@ -9195,6 +9278,46 @@ fn context_menu(
                 chat: chat.clone(),
                 message: message.id.clone(),
                 text: markup::plain(&text, &mentions),
+            });
+        }
+    }
+    if let Content::Audio {
+        media,
+        voice_note: true,
+        ..
+    } = &message.content
+    {
+        let shown = view.transcripts.is_some_and(|rows| {
+            matches!(
+                rows.get(&(chat.clone(), message.id.clone())),
+                Some(
+                    crate::translate::Translation::Done(_)
+                        | crate::translate::Translation::Pending
+                )
+            )
+        });
+        if shown {
+            if widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::EyeOff),
+                &crate::i18n::gettext(view.locale, "Hide transcript"),
+            ) {
+                actions.push(Action::HideTranscript {
+                    chat: chat.clone(),
+                    message: message.id.clone(),
+                });
+            }
+        } else if widgets::menu_item(
+            ui,
+            &palette,
+            Some(Icon::FileText),
+            &crate::i18n::gettext(view.locale, "Transcribe"),
+        ) {
+            actions.push(Action::TranscribeVoice {
+                chat: chat.clone(),
+                message: message.id.clone(),
+                path: media.path.clone(),
             });
         }
     }
@@ -16875,6 +16998,7 @@ END:VCARD"
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
             translations: None,
+            transcripts: None,
             selecting: false,
             motion_playing: None,
             starred: None,
@@ -17901,6 +18025,7 @@ mod reaction_tests {
             copy_rows: Some(app.copy_rows.as_ref()),
             download_progress: None,
             translations: None,
+            transcripts: None,
             selecting: false,
             motion_playing: None,
             starred: None,

@@ -313,6 +313,19 @@ pub enum Command {
         text: String,
         target: String,
     },
+    /// Transcribes one downloaded voice note on this computer; answered
+    /// by [`Event::Transcript`]. The archive cache answers first.
+    TranscribeVoice {
+        chat: ChatId,
+        message: String,
+        path: std::path::PathBuf,
+    },
+    /// Internal: a transcription finished; cache and emit it.
+    VoiceTranscribed {
+        chat: ChatId,
+        message: String,
+        result: Option<crate::translate::Translated>,
+    },
     /// Internal: a translation fetch finished; cache and emit it.
     MessageTranslated {
         chat: ChatId,
@@ -1625,6 +1638,17 @@ pub enum Event {
         chat: ChatId,
         message: String,
         result: Option<crate::translate::Translated>,
+    },
+    /// One voice note's transcript, or `None` when it failed.
+    Transcript {
+        chat: ChatId,
+        message: String,
+        result: Option<crate::translate::Translated>,
+    },
+    /// A chat's cached transcripts, sent when it opens.
+    Transcripts {
+        chat: ChatId,
+        rows: Vec<(String, crate::translate::Translated)>,
     },
     /// A chat's cached translations, sent when it opens.
     Translations {

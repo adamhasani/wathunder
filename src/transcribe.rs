@@ -115,8 +115,10 @@ fn run(model: &Path, bytes: &[u8]) -> Option<Translated> {
     state.full(params, &pcm).ok()?;
     let mut text = String::new();
     for index in 0..state.full_n_segments() {
-        if let Ok(segment) = state.full_get_segment_text(index) {
-            text.push_str(segment.trim());
+        if let Some(segment) = state.get_segment(index)
+            && let Ok(words) = segment.to_str_lossy()
+        {
+            text.push_str(words.trim());
             text.push(' ');
         }
     }

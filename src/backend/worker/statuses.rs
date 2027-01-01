@@ -160,6 +160,15 @@ impl Worker {
     /// Reads the live statuses from the archive and hands them to the
     /// Updates page. Statuses older than their 24 hours are forgotten first.
     pub(super) fn emit_statuses(&mut self) {
+        // Posts filed before their sender was recognised as us (our LID, or
+        // the bare status@broadcast a history post with no participant
+        // carries) become our own again, so "My status" is not missing
+        // while contacts show.
+        let _ = self.archive.repair_own_statuses(
+            &self.me(),
+            self.me_pn.as_deref(),
+            self.me_lid.as_deref(),
+        );
         let before = crate::util::now() - STATUS_LIFE_SECS;
         if let Err(error) = self.archive.prune_statuses(before) {
             log::warn!("could not prune old statuses: {error}");
@@ -205,12 +214,15 @@ impl Worker {
             {
                 continue;
             }
+            // Our own history post may carry no participant (the parser
+            // then names status@broadcast) or our LID with from_me unset;
+            // both are ours, never a contact named after the broadcast.
             let sender = if message.from_me {
                 self.me()
             } else {
                 match &message.sender {
-                    Some(sender) => self.canonical_str(sender),
-                    None => continue,
+                    Some(sender) if sender != STATUS_CHAT => self.canonical_str(sender),
+                    _ => self.me(),
                 }
             };
             let from_me = message.from_me || self.is_me(&sender);
@@ -267,13 +279,21 @@ impl Worker {
             }
         }
         if filed {
+            log::info!("status feed filed from history");
             self.emit_statuses();
         }
     }
 
     /// Files one incoming (or phone-sent) status post.
     pub(super) fn ingest_status(&mut self, message: &Arc<wa::Message>, info: &MessageInfo) {
-        let sender = if info.source.is_from_me {
+        // A post from our phone/emulator may arrive under our LID (in
+        // sender or sender_alt) without is_from_me; recognise it as ours.
+        let alt_is_me = info
+            .source
+            .sender_alt
+            .as_ref()
+            .is_some_and(|alt| self.is_me(&self.canonical(alt)));
+        let sender = if info.source.is_from_me || alt_is_me {
             self.me()
         } else {
             self.canonical(&info.source.sender)

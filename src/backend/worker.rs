@@ -5428,9 +5428,21 @@ impl Worker {
                     let generation = self.channel_list_generation;
                     tokio::spawn(async move {
                         // A channel's Mute lives on the channel, not in the
-                        // chat's app state, so read it from the server.
-                        match followed.newsletter().list_subscribed().await {
+                        // chat's app state, so read it from the server. A
+                        // failed list used to vanish at debug level and the
+                        // channels simply never appeared; retry a few times
+                        // and say so in the log either way.
+                        let mut listed = followed.newsletter().list_subscribed().await;
+                        for _ in 0..2 {
+                            if listed.is_ok() {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            listed = followed.newsletter().list_subscribed().await;
+                        }
+                        match listed {
                             Ok(list) => {
+                                log::info!("{} followed channels listed", list.len());
                                 let pictures = list
                                     .iter()
                                     .map(|channel| {
@@ -5489,7 +5501,7 @@ impl Worker {
                                 let _ = channels.send(Command::ChannelPictures(Some(pictures)));
                             }
                             Err(error) => {
-                                log::debug!("followed channels not listed: {error}");
+                                log::warn!("followed channels not listed: {error}");
                                 let _ = channels.send(Command::ChannelPictures(None));
                             }
                         }

@@ -166,6 +166,16 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
     let groups = groups_for_app(app);
+    // Followed channels live under Updates, as on the phone; the chat
+    // list keeps them in their own chip, so without this section they
+    // looked absent.
+    let mut channels: Vec<crate::model::Chat> = app
+        .chats
+        .iter()
+        .filter(|chat| chat.is_channel() && !chat.archived && !chat.left)
+        .cloned()
+        .collect();
+    channels.sort_by_key(|chat| std::cmp::Reverse(chat.last_activity));
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -174,7 +184,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if groups.is_empty() {
+            if groups.is_empty() && channels.is_empty() {
                 let (title, body) = if app.statuses_loaded {
                     (
                         gettext(app.locale, "No updates"),
@@ -204,6 +214,22 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             }
             for group in &groups {
                 row(app, ui, group, &mut actions);
+            }
+            if !channels.is_empty() {
+                ui.add_space(GAP);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 4))
+                    .show(ui, |ui| {
+                        widgets::rich_text(
+                            ui,
+                            gettext(app.locale, "Channels").as_ref(),
+                            theme::semibold(14.0),
+                            palette.text,
+                        );
+                    });
+                for channel in &channels {
+                    channel_row(app, ui, channel, &mut actions);
+                }
             }
         });
     app.actions.extend(actions);
@@ -332,6 +358,92 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Ac
         1,
     )
     .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), line_color);
+}
+
+/// One followed channel under Updates: picture, name, latest post and
+/// when; a click opens the channel like any chat.
+fn channel_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    channel: &crate::model::Chat,
+    actions: &mut Vec<Action>,
+) {
+    use super::chats::row_layout as layout;
+    let palette = app.palette;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::ROW_HEIGHT), Sense::hover());
+    let response = ui
+        .interact(
+            rect,
+            egui::Id::unique(("channel-row", &channel.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    theme::reveal_focus(&response);
+    if response.clicked() {
+        actions.push(Action::OpenChat(channel.id.clone()));
+    }
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    if response.hovered() {
+        widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
+    }
+    let avatar_rect = Rect::from_center_size(
+        pos2(rect.left() + layout::AVATAR_CENTER, rect.center().y),
+        Vec2::splat(layout::AVATAR),
+    );
+    let picture = app.avatar(&channel.id);
+    widgets::paint_avatar(
+        ui,
+        &palette,
+        avatar_rect,
+        &channel.name,
+        &channel.id,
+        picture.as_deref(),
+    );
+    let left = rect.left() + layout::TEXT_LEFT;
+    let right = rect.right() - layout::RIGHT_INSET;
+    let stamp = if channel.last_activity > 0 {
+        crate::util::chat_stamp(app.locale, channel.last_activity)
+    } else {
+        String::new()
+    };
+    let stamp_galley = ui.painter().bidi_layout_no_wrap(
+        stamp,
+        theme::regular(layout::STAMP_SIZE),
+        palette.dim,
+    );
+    let name_top = rect.top() + layout::NAME_TOP;
+    ui.painter().galley(
+        pos2(right - stamp_galley.size().x, name_top + 1.0),
+        stamp_galley.clone(),
+        palette.dim,
+    );
+    let name_width = (right - stamp_galley.size().x - 8.0 - left).max(0.0);
+    widgets::line(
+        ui,
+        &channel.name,
+        theme::medium(layout::NAME_SIZE),
+        palette.text,
+        name_width,
+        1,
+    )
+    .paint(ui, pos2(left, name_top), palette.text);
+    let summary = channel
+        .last
+        .as_ref()
+        .map(|last| last.summary.clone())
+        .unwrap_or_else(|| gettext(app.locale, "Channel").into_owned());
+    widgets::line(
+        ui,
+        &summary,
+        theme::regular(layout::LINE_SIZE),
+        palette.secondary,
+        (right - left).max(0.0),
+        1,
+    )
+    .paint(ui, pos2(left, rect.top() + layout::LINE_TOP), palette.secondary);
 }
 
 /// The ring around a poster's picture: its width, and its gap to the picture.
@@ -727,36 +839,31 @@ fn post(
                 });
         }
         Content::Image { caption, media, .. } => {
-            ui.painter().rect_filled(card, radius, palette.surface);
-            let caption_height = caption
-                .as_ref()
-                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
+            // Full-bleed like the phone: the picture covers the whole card
+            // (cropped, never stretched or shrunk into the middle), and the
+            // caption rides over its foot.
+            ui.painter().rect_filled(card, radius, Color32::BLACK);
             let path = media.path.as_deref().filter(|path| path.is_file());
-            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
-            // A picture and its caption sit together in the card's middle;
-            // a picture of unknown size fills the room.
-            let picture = match (path, media.width, media.height) {
-                (Some(_), Some(width), Some(height)) if width > 0 && height > 0 => {
-                    let size = vec2(width as f32, height as f32);
-                    let scale = (room.x / size.x).min(room.y / size.y);
-                    size * scale
-                }
-                _ => room,
-            };
-            let top = inner.top() + ((inner.height() - picture.y - caption_height) / 2.0).max(0.0);
-            let picture_area =
-                Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
                 Some(path) => {
-                    ui.put(
-                        picture_area,
-                        widgets::file_image(ui, path).fit_to_exact_size(picture_area.size()),
-                    );
+                    let mut image = widgets::file_image(ui, path)
+                        .fit_to_exact_size(card.size())
+                        .corner_radius(CARD_RADIUS);
+                    if let (Some(width), Some(height)) = (media.width, media.height)
+                        && width > 0
+                        && height > 0
+                    {
+                        image = image.uv(crate::wallpaper::cover_uv(
+                            vec2(width as f32, height as f32),
+                            card.size(),
+                        ));
+                    }
+                    ui.put(card, image);
                 }
                 None => missing(
                     ui,
                     &palette,
-                    picture_area,
+                    card,
                     MissingMedia {
                         failed: media.path.is_some() || status.download_failed,
                         downloading: gettext(locale, "Downloading the picture…"),
@@ -768,43 +875,20 @@ fn post(
                 ),
             }
             if let Some(caption) = caption {
-                caption_below(ui, &palette, inner, picture_area, caption);
+                caption_overlay(ui, card, caption, 0.0);
             }
         }
         Content::Video { caption, media, .. } => {
-            ui.painter().rect_filled(card, radius, palette.surface);
-            let caption_height = caption
-                .as_ref()
-                .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
+            ui.painter().rect_filled(card, radius, Color32::BLACK);
             let path = media.path.as_deref().filter(|path| path.is_file());
-            let room = vec2(inner.width(), (inner.height() - caption_height).max(0.0));
             let playing = path.and_then(|_| app.video.status(&status.id));
-            // The decoded frame knows the clip's shape; until then the size
-            // WhatsApp sent, and a clip of unknown size fills the room.
-            let shape = playing
-                .as_ref()
-                .and_then(|playing| playing.frame.as_ref())
-                .map(|frame| frame.resolution_vec2())
-                .or_else(|| match (media.width, media.height) {
-                    (Some(width), Some(height)) if width > 0 && height > 0 => {
-                        Some(vec2(width as f32, height as f32))
-                    }
-                    _ => None,
-                })
-                .filter(|shape| shape.x > 0.0 && shape.y > 0.0);
-            let picture = shape.map_or(room, |shape| {
-                shape * (room.x / shape.x).min(room.y / shape.y)
-            });
-            let top = inner.top() + ((inner.height() - picture.y - caption_height) / 2.0).max(0.0);
-            let picture_area =
-                Rect::from_center_size(pos2(inner.center().x, top + picture.y / 2.0), picture);
             match path {
                 Some(path) => clip(
                     app,
                     ui,
                     ClipArea {
-                        picture: picture_area,
-                        controls: controls_area(picture_area, inner),
+                        picture: card,
+                        controls: controls_area(card, card),
                     },
                     status,
                     path,
@@ -822,7 +906,7 @@ fn post(
                     missing(
                         ui,
                         &palette,
-                        picture_area,
+                        card,
                         MissingMedia {
                             failed,
                             downloading: gettext(locale, "Downloading the video…"),
@@ -835,7 +919,8 @@ fn post(
                 }
             }
             if let Some(caption) = caption {
-                caption_below(ui, &palette, inner, picture_area, caption);
+                // Above the player's controls along the foot.
+                caption_overlay(ui, card, caption, 52.0);
             }
         }
         other => {
@@ -851,35 +936,40 @@ fn post(
     }
 }
 
-/// A caption laid out as a message body is, so right-to-left text reads in
-/// its order (#1409), each row centred under the picture.
-fn caption_text(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> widgets::Line {
-    widgets::paragraph(
+/// A caption over the foot of a full-bleed picture or clip, as on the
+/// phone: white centred text on a translucent black band. `lift` keeps it
+/// clear of a video's controls.
+fn caption_overlay(ui: &mut egui::Ui, card: Rect, caption: &str, lift: f32) {
+    let width = (card.width() - 32.0).max(0.0);
+    let laid = widgets::paragraph(
         ui,
         caption,
-        theme::regular(14.0),
-        palette.text,
-        inner.width(),
+        theme::regular(14.5),
+        Color32::WHITE,
+        width,
         Align::Center,
-    )
-}
-
-/// The room a caption takes under a post's picture or video.
-fn caption_height(ui: &egui::Ui, palette: &Palette, inner: Rect, caption: &str) -> f32 {
-    GAP + caption_text(ui, palette, inner, caption).size().y
-}
-
-/// A caption under the picture or video it describes.
-fn caption_below(ui: &mut egui::Ui, palette: &Palette, inner: Rect, above: Rect, caption: &str) {
-    let mut below = ui.new_child(
+    );
+    let band_height = laid.size().y + 24.0;
+    let band = Rect::from_min_max(
+        pos2(card.left(), card.bottom() - lift - band_height),
+        pos2(card.right(), card.bottom() - lift),
+    );
+    ui.painter().rect_filled(
+        band,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: if lift > 0.0 { 0 } else { CARD_RADIUS },
+            se: if lift > 0.0 { 0 } else { CARD_RADIUS },
+        },
+        Color32::from_black_alpha(150),
+    );
+    let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(inner.left(), above.bottom() + GAP),
-                inner.max,
-            ))
+            .max_rect(band.shrink2(vec2(16.0, 12.0)))
             .layout(Layout::top_down(Align::Center)),
     );
-    caption_text(&below, palette, inner, caption).show(&mut below, palette.text);
+    laid.show(&mut child, Color32::WHITE);
 }
 
 /// What a post says while its picture or video is not here.
@@ -996,7 +1086,7 @@ fn clip(
             ui.painter().image(
                 frame.id(),
                 area,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                crate::wallpaper::cover_uv(frame.resolution_vec2(), area.size()),
                 Color32::WHITE,
             );
         }

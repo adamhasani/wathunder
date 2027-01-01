@@ -3872,6 +3872,9 @@ impl Archive {
             "INSERT INTO statuses (id, sender, sender_name, timestamp, from_me, content, background, viewed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
+                sender = CASE WHEN excluded.from_me = 1 THEN excluded.sender ELSE statuses.sender END,
+                from_me = MAX(statuses.from_me, excluded.from_me),
+                timestamp = MAX(statuses.timestamp, excluded.timestamp),
                 sender_name = COALESCE(excluded.sender_name, statuses.sender_name),
                 content = CASE
                     WHEN json_valid(excluded.content)
@@ -3880,7 +3883,7 @@ impl Archive {
                     ELSE excluded.content
                 END,
                 background = COALESCE(excluded.background, statuses.background),
-                viewed = statuses.viewed",
+                viewed = MAX(statuses.viewed, excluded.viewed)",
             params![
                 status.id,
                 status.sender,
@@ -3893,6 +3896,22 @@ impl Archive {
             ],
         )?;
         Ok(())
+    }
+
+    /// Re-files statuses whose sender is this account (either identity, or
+    /// the bare status broadcast a participant-less history post carried)
+    /// as our own, repairing rows filed before the sender was recognised.
+    pub fn repair_own_statuses(
+        &self,
+        me: &str,
+        me_pn: Option<&str>,
+        me_lid: Option<&str>,
+    ) -> Result<usize> {
+        Ok(self.connection.execute(
+            "UPDATE statuses SET sender = ?1, from_me = 1, viewed = 1
+             WHERE from_me = 0 AND sender IN (?1, ?2, ?3, 'status@broadcast')",
+            params![me, me_pn.unwrap_or(""), me_lid.unwrap_or("")],
+        )?)
     }
 
     /// Every status update in the archive, newest first.
@@ -8327,6 +8346,42 @@ pub(crate) mod tests {
                 .and_then(|media| media.path.as_deref()),
             Some(clip)
         );
+    }
+
+    /// Our own post filed under our LID or the bare broadcast becomes
+    /// "My status" again; a contact's post is untouched.
+    #[test]
+    fn own_statuses_are_repaired_to_us() {
+        let archive = super::Archive::in_memory().expect("opens");
+        for (id, sender) in [
+            ("own-lid", "999@lid"),
+            ("own-bare", "status@broadcast"),
+            ("theirs", "1@s.whatsapp.net"),
+        ] {
+            archive
+                .put_status(&StatusUpdate {
+                    id: id.into(),
+                    sender: sender.into(),
+                    sender_name: None,
+                    timestamp: 1_700_000_000,
+                    from_me: false,
+                    content: Content::text("hi"),
+                    background: None,
+                    viewed: false,
+                    download_failed: false,
+                    viewers: Vec::new(),
+                })
+                .expect("stored");
+        }
+        archive
+            .repair_own_statuses("628@s.whatsapp.net", Some("628@s.whatsapp.net"), Some("999@lid"))
+            .expect("repaired");
+        for id in ["own-lid", "own-bare"] {
+            let stored = archive.status(id).expect("read").expect("there");
+            assert!(stored.from_me && stored.sender == "628@s.whatsapp.net", "{id}");
+        }
+        let theirs = archive.status("theirs").expect("read").expect("there");
+        assert!(!theirs.from_me);
     }
 
     /// Unlinking clears statuses with the rest of the archive, so the next

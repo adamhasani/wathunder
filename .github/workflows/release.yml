@@ -103,6 +103,9 @@ jobs:
           # the aarch64 runner's -march breaks its older gcc, and a
           # native-tuned binary would not run on other machines anyway.
           GGML_NATIVE: "OFF"
+          # ggml refuses MSVC on ARM Windows and asks for clang.
+          CMAKE_C_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || '' }}
+          CMAKE_CXX_COMPILER: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'clang-cl' || '' }}
       - name: Check Windows runtime dependencies
         if: runner.os == 'Windows'
         shell: pwsh

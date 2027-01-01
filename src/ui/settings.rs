@@ -1143,7 +1143,7 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Android profile (anti view-once)"),
         translated(
             locale,
-            "On, WAThunder logs in as Android so view-once photos and videos arrive whole and can be kept. Off, it logs in as desktop like official ZapFast: Muse, Meta AI and contacts' online / last seen may only answer the desktop profile, and view-once media may arrive as a placeholder. Changing this reconnects.",
+            "On (the default), WAThunder logs in as Android so view-once photos and videos arrive whole and can be kept — but Muse and Meta AI may not reply, and contacts' online / last seen and typing may stay empty. Off, it logs in as desktop like official ZapFast: bots reply and presence shows, but view-once media arrives as a placeholder that only opens on the phone. WhatsApp decides both by the login profile, so there is no setting with both. Changing this reconnects.",
         ),
         move |ui, app| {
             let mut enabled = app.settings.android_profile;

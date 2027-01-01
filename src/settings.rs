@@ -459,6 +459,10 @@ fn blur_idle_seconds_default() -> u32 {
     30
 }
 
+fn android_profile_default() -> bool {
+    true
+}
+
 fn translation_target_default() -> String {
     crate::translate::DEFAULT_TARGET.to_owned()
 }
@@ -626,11 +630,16 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remembered_call_proxy: Option<crate::proxy::CallProxyKey>,
     /// Log in with an Android user-agent and no web info, so view-once
-    /// contents arrive whole (anti view-once). Off, the default, logs in as
-    /// desktop/web like official ZapFast: bot chats (Muse, Meta AI) and
-    /// contacts' online / last seen may only answer that profile, while
-    /// view-once media may arrive as a placeholder. Changing it reconnects.
-    #[serde(default)]
+    /// contents arrive whole (anti view-once). On, the default. Off logs
+    /// in as desktop/web like official ZapFast: bot chats (Muse, Meta AI)
+    /// and contacts' online / last seen may only answer that profile,
+    /// while view-once media may arrive as a placeholder. Changing it
+    /// reconnects. Files from before the choice existed, and files the
+    /// desktop-default releases wrote without the choice ever being
+    /// touched, are migrated to on once by [`Settings::migrate`]; turning
+    /// it off afterwards is a choice the next save records at the new
+    /// settings version, so it stays off.
+    #[serde(default = "android_profile_default")]
     pub android_profile: bool,
     /// Language message translations land in (WeChat style, under the
     /// original words). Translating sends that message's text to a free
@@ -857,7 +866,7 @@ impl Default for Settings {
             keep_chats_archived: true,
             proxy: String::new(),
             remembered_call_proxy: None,
-            android_profile: false,
+            android_profile: true,
             translation_target: crate::translate::DEFAULT_TARGET.to_owned(),
             check_for_updates: true,
             download_updates_automatically: false,
@@ -886,7 +895,9 @@ impl Default for Settings {
 ///
 /// 1. The wallpaper colours that were the defaults (Beige, and Black in dark
 ///    mode) become [`WallpaperColor::Theme`], the new default.
-pub const SETTINGS_VERSION: u32 = 1;
+/// 2. The Android profile (anti view-once) becomes the default; see
+///    [`Settings::migrate`].
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// Optional build-time GIPHY key from `ZAPFAST_GIPHY_KEY`.
 /// The previous name remains accepted for existing build setups.
@@ -1079,6 +1090,15 @@ impl Settings {
             self.theme = ThemeChoice::IPhone;
         }
         self.glass_tint = self.glass_tint.clamp(0.0, 1.0);
+        if self.version < 2 {
+            // View-once whole is the chosen default. The releases that
+            // defaulted to desktop wrote `android_profile: false` into
+            // every file they saved, touched or not, so a chosen desktop
+            // cannot be told from an untouched default; both move to on
+            // once here. Turning it off again records version 2, and
+            // this step never runs for that file again.
+            self.android_profile = true;
+        }
         if self.version < 1 {
             // Old files store every field, so a default colour cannot be told
             // from a chosen one; the old defaults move to the new one.
@@ -1527,9 +1547,9 @@ mod tests {
             serde_json::from_str(r#"{"theme":"light","future_field":1}"#).expect("parses");
         assert_eq!(parsed.theme, ThemeChoice::Light);
         assert!(parsed.enter_sends);
-        // Files written before the profile choice log in as desktop, like
-        // official ZapFast; anti view-once is opted into.
-        assert!(!parsed.android_profile);
+        // Files written before the profile choice log in as Android, so
+        // view-once arrives whole; desktop is opted into.
+        assert!(parsed.android_profile);
         assert!(parsed.check_for_updates);
         assert!(!parsed.download_updates_automatically);
         assert!(parsed.show_wallpaper);
@@ -1540,6 +1560,21 @@ mod tests {
         assert_eq!(parsed.window_x, None);
         assert_eq!(parsed.window_y, None);
         assert!(!parsed.window_maximized);
+    }
+
+    #[test]
+    fn the_android_profile_default_migrates_once() {
+        // A file the desktop-default releases wrote, choice untouched or
+        // not, moves to Android once.
+        let (settings, _) = load_from(r#"{"version":1,"android_profile":false}"#);
+        assert!(settings.android_profile);
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        // Turning it off afterwards is recorded at the new version and
+        // stays off.
+        let (settings, _) = load_from(r#"{"version":2,"android_profile":false}"#);
+        assert!(!settings.android_profile);
+        // A fresh install defaults to Android.
+        assert!(Settings::default().android_profile);
     }
 
     #[test]

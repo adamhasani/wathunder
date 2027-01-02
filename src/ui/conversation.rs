@@ -2844,7 +2844,21 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
             end -= REPLY_PICTURE;
             let picture = place(end, REPLY_PICTURE, REPLY_PICTURE);
             paint_reply_picture(ui, &palette, quoted, picture);
-            censor_media(ui, picture, 5.0, &quoted.id, ui.rect_contains_pointer(row));
+            censor_media_from(
+                ui,
+                picture,
+                5.0,
+                &quoted.id,
+                ui.rect_contains_pointer(row),
+                blur_source(
+                    quoted.thumbnail.as_deref(),
+                    quoted
+                        .content
+                        .media()
+                        .and_then(|media| media.path.as_deref()),
+                    !matches!(quoted.content, Content::Video { .. }),
+                ),
+            );
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|data| data.insert_temp(reply_strip_id().with("picture"), picture));
@@ -5982,7 +5996,7 @@ impl egui::plugin::Plugin for SelectionLeash {
         // The idle censor: any activity restarts its clock, and the
         // activity that lifts it is swallowed whole, so the click or
         // keystroke that reveals the window cannot also land blind on
-        // whatever was under the mosaic.
+        // whatever was under the blur.
         if super::chats::blur_config(ctx).is_some_and(|config| config.idle) {
             if input.events.iter().any(idle_activity) {
                 self.last_activity = Some(std::time::Instant::now());
@@ -7732,12 +7746,20 @@ fn quote_block(
         );
         if ui.is_rect_visible(rect) {
             paint_reply_picture(ui, &palette, quoted, rect);
-            censor_media(
+            censor_media_from(
                 ui,
                 rect,
                 5.0,
                 &quoted.id,
                 ui.rect_contains_pointer(response.rect),
+                blur_source(
+                    quoted.thumbnail.as_deref(),
+                    quoted
+                        .content
+                        .media()
+                        .and_then(|media| media.path.as_deref()),
+                    !matches!(quoted.content, Content::Video { .. }),
+                ),
             );
         }
         #[cfg(test)]
@@ -11184,12 +11206,17 @@ fn album_tile(
                     .paint_at(ui, rect);
             }
         }
-        censor_media(
+        censor_media_from(
             ui,
             rect,
             5.0,
             &message.id,
             response.hovered() || response.has_focus(),
+            blur_source(
+                message.thumbnail.as_deref(),
+                media.path.as_deref(),
+                matches!(message.content, Content::Image { .. }),
+            ),
         );
         if matches!(message.content, Content::Video { .. }) {
             theme::paint_icon(ui, Icon::Play, rect, 30.0, Color32::WHITE);
@@ -11380,12 +11407,13 @@ fn carousel_picture(
                 );
             }
         }
-        censor_media(
+        censor_media_from(
             ui,
             rect,
             6.0,
             &message.id,
             response.hovered() || response.has_focus(),
+            blur_source(card.thumbnail.as_deref(), media.path.as_deref(), true),
         );
         if media.path.is_none() {
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(42.0));
@@ -12916,45 +12944,160 @@ fn frame_size(
     fit_picture(w, h, max_width, max_height)
 }
 
+/// Where a censored picture's own pixels come from, for the smooth
+/// blur: the thumbnail WhatsApp sent with it (cheap to decode), or
+/// its downloaded file. A video's file is never decoded for this;
+/// its thumbnail stands in.
+enum BlurSource<'a> {
+    Bytes(&'a [u8]),
+    Path(&'a Path),
+}
+
+/// The blur source for one medium: its thumbnail when WhatsApp sent
+/// one, else its downloaded file when `file` says that file is a
+/// still picture (never a video's).
+fn blur_source<'a>(
+    thumbnail: Option<&'a [u8]>,
+    path: Option<&'a Path>,
+    file: bool,
+) -> Option<BlurSource<'a>> {
+    match thumbnail {
+        Some(bytes) => Some(BlurSource::Bytes(bytes)),
+        None if file => path.map(BlurSource::Path),
+        None => None,
+    }
+}
+
+/// The blurred copy of one picture, made once and kept in the context
+/// by message and blur strength: decoding even a thumbnail every
+/// frame would cost more than the blur saves. A picture that does not
+/// decode as a still is remembered as such, and censored frosted.
+/// The cache is bounded; past the bound it starts over, and the
+/// textures it held are freed with their handles.
+fn blur_texture(
+    ui: &egui::Ui,
+    seed: &str,
+    intensity: f32,
+    source: &BlurSource<'_>,
+) -> Option<egui::TextureHandle> {
+    let side = super::chats::blur_side(intensity);
+    let key = format!("{seed}#{side}");
+    let id = egui::Id::unique("blur-textures");
+    let cached = ui.ctx().data(|data| {
+        data.get_temp::<HashMap<String, Option<egui::TextureHandle>>>(id)
+            .and_then(|cache| cache.get(&key).cloned())
+    });
+    if let Some(texture) = cached {
+        return texture;
+    }
+    let bytes = match source {
+        BlurSource::Bytes(bytes) => Some(bytes.to_vec()),
+        BlurSource::Path(path) => std::fs::read(path).ok(),
+    };
+    let texture = bytes
+        .and_then(|bytes| super::chats::blurred_image(&bytes, side))
+        .map(|image| {
+            ui.ctx()
+                .load_texture(format!("blur-{key}"), image, egui::TextureOptions::LINEAR)
+        });
+    ui.ctx().data_mut(|data| {
+        let cache =
+            data.get_temp_mut_or_default::<HashMap<String, Option<egui::TextureHandle>>>(id);
+        if cache.len() >= 96 {
+            cache.clear();
+        }
+        cache.insert(key, texture.clone());
+    });
+    texture
+}
+
 /// Censors a picture, video or sticker in the chat when Blur media is
 /// on, until it is hovered or keyboard-focused. Painted over the media
 /// in the same frame, so no frame ever shows it uncensored; the click
 /// underneath still opens or plays it as usual. The setting arrives via
 /// the published [`super::chats::BlurConfig`], so a bubble drawn without
 /// the page around it (tests) is never censored.
-fn censor_media(ui: &egui::Ui, rect: Rect, radius: f32, seed: &str, revealed: bool) {
+/// Censors media with the picture's own pixels at hand: censored
+/// with a smooth blur of itself, the way a blur extension shows it,
+/// falling back to the frosted field when they do not decode.
+fn censor_media_from(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: f32,
+    seed: &str,
+    revealed: bool,
+    source: Option<BlurSource<'_>>,
+) {
     if revealed {
         return;
     }
     let Some(config) = super::chats::blur_config(ui.ctx()).filter(|config| config.media) else {
         return;
     };
+    let seed_hash = super::chats::censor_seed(seed);
+    if let Some(source) = &source
+        && let Some(texture) = blur_texture(ui, seed, config.intensity, source)
+    {
+        super::chats::paint_blur_texture(
+            ui,
+            rect,
+            radius,
+            config.dark,
+            config.intensity,
+            seed_hash,
+            &texture,
+        );
+        return;
+    }
     super::chats::paint_censor(
         ui,
         rect,
         radius,
         config.dark,
         config.intensity,
-        super::chats::censor_seed(seed),
+        seed_hash,
         true,
     );
 }
 
-/// [`censor_media`] for a round video message.
-fn censor_media_circle(ui: &egui::Ui, center: egui::Pos2, radius: f32, seed: &str, revealed: bool) {
+/// Censors a round video message, blurred from its
+/// thumbnail when it has one.
+fn censor_media_circle(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    radius: f32,
+    seed: &str,
+    revealed: bool,
+    thumbnail: Option<&[u8]>,
+) {
     if revealed {
         return;
     }
     let Some(config) = super::chats::blur_config(ui.ctx()).filter(|config| config.media) else {
         return;
     };
+    let seed_hash = super::chats::censor_seed(seed);
+    if let Some(bytes) = thumbnail
+        && let Some(texture) = blur_texture(ui, seed, config.intensity, &BlurSource::Bytes(bytes))
+    {
+        super::chats::paint_blur_texture(
+            ui,
+            Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
+            radius,
+            config.dark,
+            config.intensity,
+            seed_hash,
+            &texture,
+        );
+        return;
+    }
     super::chats::paint_censor_circle(
         ui,
         center,
         radius,
         config.dark,
         config.intensity,
-        super::chats::censor_seed(seed),
+        seed_hash,
         true,
     );
 }
@@ -13021,12 +13164,13 @@ fn picture(
                         unreadable = matches!(frame, animation::Frame::Unavailable);
                     }
                 }
-                censor_media(
+                censor_media_from(
                     ui,
                     rect,
                     radius,
                     &message.id,
                     response.hovered() || response.has_focus(),
+                    blur_source(message.thumbnail.as_deref(), Some(path), true),
                 );
             }
             if unreadable {
@@ -13081,12 +13225,13 @@ fn picture(
                         .sense(Sense::click()),
                 );
                 let rect = response.rect;
-                censor_media(
+                censor_media_from(
                     ui,
                     rect,
                     if sticker.is_some() { 0.0 } else { radius },
                     &message.id,
                     response.hovered() || response.has_focus(),
+                    blur_source(message.thumbnail.as_deref(), Some(path), true),
                 );
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -13183,12 +13328,13 @@ fn picture(
                 ui.painter()
                     .rect_filled(rect, radius, Color32::from_black_alpha(60));
                 // The download disc below stays over the censor.
-                censor_media(
+                censor_media_from(
                     ui,
                     rect,
                     radius,
                     &message.id,
                     response.hovered() || response.has_focus(),
+                    message.thumbnail.as_deref().map(BlurSource::Bytes),
                 );
             }
             None => {
@@ -13531,12 +13677,13 @@ fn video(
                 Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            censor_media(
+            censor_media_from(
                 ui,
                 rect,
                 6.0,
                 &message.id,
                 response.hovered() || response.has_focus(),
+                blur_source(thumbnail, media.path.as_deref(), gif),
             );
         }
         if response
@@ -13592,12 +13739,13 @@ fn video(
             },
         }
         // The play disc, label and controls below stay over the censor.
-        censor_media(
+        censor_media_from(
             ui,
             rect,
             6.0,
             &message.id,
             response.hovered() || response.has_focus(),
+            blur_source(thumbnail, media.path.as_deref(), gif),
         );
         let state = status.as_ref().map(|status| status.state);
         if state != Some(State::Playing) {
@@ -14019,6 +14167,7 @@ fn video_note(
             picture.width() / 2.0,
             &message.id,
             response.hovered() || response.has_focus(),
+            message.thumbnail.as_deref(),
         );
         let state = status.as_ref().map(|status| status.state);
         let ring = NOTE_SIDE / 2.0 - 2.0;

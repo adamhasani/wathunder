@@ -2524,7 +2524,7 @@ pub(super) fn blur_config(ctx: &egui::Context) -> Option<BlurConfig> {
     ctx.data(|data| data.get_temp(blur_config_id()))
 }
 
-/// A stable seed for a censor mosaic, so a picture's pixels do not
+/// A stable seed for a censor field, so a picture's pixels do not
 /// shimmer as it scrolls.
 pub(super) fn censor_seed(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -2535,25 +2535,39 @@ pub(super) fn censor_seed(text: &str) -> u64 {
     hash
 }
 
-/// One mosaic pixel's shade: an opaque grey near the theme's panel tone,
+/// One soft censor tone: an opaque grey near the theme's panel tone,
 /// varied by a fixed hash of its place. `intensity` widens the spread;
-/// the pixel is opaque at every intensity, so nothing under it shows.
+/// the tone is opaque at every intensity, so nothing under it shows.
+/// Neighbouring tones are interpolated (see [`paint_censor`]), so the
+/// variation melts like a blur instead of ending in hard squares.
 fn censor_shade(dark: bool, intensity: f32, seed: u64, column: u64, row: u64) -> egui::Color32 {
     let mut hash =
         seed ^ column.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ row.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
     hash ^= hash >> 29;
     hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     hash ^= hash >> 32;
-    let base = if dark { 44.0 } else { 206.0 };
-    let spread = 14.0 + 48.0 * intensity.clamp(0.0, 1.0);
+    let base = if dark { 54.0 } else { 202.0 };
+    let spread = 9.0 + 27.0 * intensity.clamp(0.0, 1.0);
     let offset = ((hash % 1000) as f32 / 999.0 * 2.0 - 1.0) * spread;
     let value = (base + offset).clamp(0.0, 255.0) as u8;
-    egui::Color32::from_rgb(value, value, value.saturating_add(if dark { 6 } else { 0 }))
+    egui::Color32::from_rgb(value, value, value.saturating_add(if dark { 9 } else { 4 }))
 }
 
-/// Censors `rect` for real: an opaque pixel mosaic over whatever was
-/// painted there, with an eye-off mark when the rect is big enough to
-/// carry one. No glyph and no picture survives it, at any intensity.
+/// The eye-off disc over a censored picture big enough to carry one.
+fn paint_censor_eye(ui: &egui::Ui, center: egui::Pos2) {
+    let disc = Rect::from_center_size(center, Vec2::splat(36.0));
+    ui.painter()
+        .circle_filled(center, 18.0, egui::Color32::from_black_alpha(120));
+    theme::paint_icon(ui, Icon::EyeOff, disc, 18.0, egui::Color32::WHITE);
+}
+
+/// Censors `rect` for real, the way a blur extension does: a smooth,
+/// frosted field over whatever was painted there, with an eye-off mark
+/// when the rect is big enough to carry one. The field is a tiny grid
+/// of seeded tones upscaled by vertex interpolation, so it has no hard
+/// mosaic squares; it is opaque, and no glyph or picture survives it,
+/// at any intensity. Where the picture's own pixels are at hand,
+/// [`paint_blur_texture`] blurs those instead.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_censor(
     ui: &egui::Ui,
@@ -2569,42 +2583,43 @@ pub(super) fn paint_censor(
     }
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, radius, censor_shade(dark, intensity, seed, 0, 0));
-    // Bounded block count, so censoring the whole window stays cheap.
-    let block = (rect.width().min(rect.height()) / 7.0)
-        .clamp(12.0, 34.0)
-        .max(rect.width() / 44.0)
-        .max(rect.height() / 44.0);
-    // Keep the square pixels inside the rounded corners; the base fill
-    // covers the band they leave.
-    let inner = rect.shrink((radius * 0.6).min(block * 0.5));
+    // A coarse tone grid, interpolated between vertices: the bilinear
+    // upscale of a handful of tones, which reads as frosted glass.
+    // Bounded, so censoring the whole window stays cheap.
+    let columns = ((rect.width() / 110.0).round() as usize).clamp(3, 9);
+    let rows = ((rect.height() / 110.0).round() as usize).clamp(3, 9);
+    let inner = rect.shrink((radius * 0.55).min(10.0));
     if inner.width() > 0.0 && inner.height() > 0.0 {
-        let columns = (inner.width() / block).ceil() as u64;
-        let rows = (inner.height() / block).ceil() as u64;
-        for row in 0..rows {
-            for column in 0..columns {
-                let cell = Rect::from_min_size(
-                    pos2(
-                        inner.left() + column as f32 * block,
-                        inner.top() + row as f32 * block,
-                    ),
-                    Vec2::splat(block + 0.5),
+        let mut mesh = egui::Mesh::default();
+        for row in 0..=rows {
+            for column in 0..=columns {
+                let at = pos2(
+                    inner.left() + inner.width() * column as f32 / columns as f32,
+                    inner.top() + inner.height() * row as f32 / rows as f32,
                 );
-                painter.rect_filled(
-                    cell,
-                    0.0,
-                    censor_shade(dark, intensity, seed, column + 1, row + 1),
+                mesh.colored_vertex(
+                    at,
+                    censor_shade(dark, intensity, seed, column as u64 + 1, row as u64 + 1),
                 );
             }
         }
+        let stride = (columns + 1) as u32;
+        for row in 0..rows as u32 {
+            for column in 0..columns as u32 {
+                let at = row * stride + column;
+                mesh.add_triangle(at, at + 1, at + stride + 1);
+                mesh.add_triangle(at, at + stride + 1, at + stride);
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
     }
     if icon && rect.width().min(rect.height()) > 44.0 {
-        let disc = Rect::from_center_size(rect.center(), Vec2::splat(36.0));
-        painter.circle_filled(disc.center(), 18.0, egui::Color32::from_black_alpha(140));
-        theme::paint_icon(ui, Icon::EyeOff, disc, 18.0, egui::Color32::WHITE);
+        paint_censor_eye(ui, rect.center());
     }
 }
 
-/// [`paint_censor`] for a round picture: an opaque mosaic disc.
+/// [`paint_censor`] for a round picture: a smooth frosted disc, tones
+/// interpolated around and across it instead of mosaic squares.
 pub(super) fn paint_censor_circle(
     ui: &egui::Ui,
     center: egui::Pos2,
@@ -2619,31 +2634,122 @@ pub(super) fn paint_censor_circle(
     }
     let painter = ui.painter();
     painter.circle_filled(center, radius, censor_shade(dark, intensity, seed, 0, 0));
-    let block = (radius / 3.0).clamp(8.0, 22.0);
-    let steps = (radius * 2.0 / block).ceil() as i64;
-    for row in 0..steps {
-        for column in 0..steps {
-            let cell = Rect::from_min_size(
-                pos2(
-                    center.x - radius + column as f32 * block,
-                    center.y - radius + row as f32 * block,
-                ),
-                Vec2::splat(block + 0.5),
+    let segments = 28usize;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, censor_shade(dark, intensity, seed, 1, 1));
+    for ring in 1..=2u64 {
+        let at = radius * ring as f32 / 2.0;
+        for segment in 0..segments {
+            let angle = segment as f32 / segments as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(
+                center + Vec2::angled(angle) * at,
+                censor_shade(dark, intensity, seed, segment as u64 + 2, ring + 1),
             );
-            // Only pixels that sit inside the disc, so none spill out.
-            if cell.center().distance(center) + block * 0.35 < radius {
-                painter.rect_filled(
-                    cell,
-                    0.0,
-                    censor_shade(dark, intensity, seed, column as u64 + 1, row as u64 + 1),
-                );
+        }
+    }
+    let ring = segments as u32;
+    for segment in 0..ring {
+        let next = (segment + 1) % ring;
+        mesh.add_triangle(0, 1 + segment, 1 + next);
+        let (a, b) = (1 + segment, 1 + next);
+        let (c, d) = (1 + ring + segment, 1 + ring + next);
+        mesh.add_triangle(a, c, d);
+        mesh.add_triangle(a, d, b);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    if icon && radius > 44.0 {
+        paint_censor_eye(ui, center);
+    }
+}
+
+/// The longest side of a blurred picture's tiny texture at `intensity`:
+/// fewer pixels, a heavier blur. Even the lightest is far too coarse
+/// to read text or recognise a face in.
+pub(super) fn blur_side(intensity: f32) -> u32 {
+    (26.0 - 14.0 * intensity.clamp(0.0, 1.0)).round() as u32
+}
+
+/// A picture reduced to a tiny, box-blurred copy of itself: downscaled
+/// by averaging (never by picking pixels, which would keep detail),
+/// then smoothed again, ready to be upscaled bilinearly over the
+/// picture it censors. `None` when the bytes do not decode as a still
+/// picture; the caller falls back to the frosted field.
+pub(super) fn blurred_image(bytes: &[u8], side: u32) -> Option<egui::ColorImage> {
+    let image = crate::bounded_image::decode_photo(bytes).ok()?;
+    let tiny = image.thumbnail(side.max(4), side.max(4)).to_rgba8();
+    let (width, height) = tiny.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    // Two 3x3 box passes over the tiny copy, so the upscale has no
+    // steps left to show. Alpha is blurred with the colours, and the
+    // frosted base under it keeps a transparent sticker censored.
+    let mut pixels: Vec<[f32; 4]> = tiny
+        .pixels()
+        .map(|pixel| pixel.0.map(|channel| channel as f32))
+        .collect();
+    for _ in 0..2 {
+        let source = pixels.clone();
+        for y in 0..height as i32 {
+            for x in 0..width as i32 {
+                let mut sum = [0.0f32; 4];
+                let mut count = 0.0f32;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let (nx, ny) = (x + dx, y + dy);
+                        if (0..width as i32).contains(&nx) && (0..height as i32).contains(&ny) {
+                            let pixel = source[(ny * width as i32 + nx) as usize];
+                            for channel in 0..4 {
+                                sum[channel] += pixel[channel];
+                            }
+                            count += 1.0;
+                        }
+                    }
+                }
+                pixels[(y * width as i32 + x) as usize] = sum.map(|total| total / count);
             }
         }
     }
-    if icon && radius > 44.0 {
-        let disc = Rect::from_center_size(center, Vec2::splat(36.0));
-        painter.circle_filled(center, 18.0, egui::Color32::from_black_alpha(140));
-        theme::paint_icon(ui, Icon::EyeOff, disc, 18.0, egui::Color32::WHITE);
+    let rgba: Vec<u8> = pixels
+        .iter()
+        .flat_map(|pixel| pixel.map(|channel| channel.clamp(0.0, 255.0) as u8))
+        .collect();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        &rgba,
+    ))
+}
+
+/// Censors `rect` with the picture's own blurred copy ([`blurred_image`]
+/// in a texture): the colours of the picture, melted smooth the way a
+/// blur extension shows them, over an opaque frosted base so a
+/// transparent picture's sharp edges cannot show around it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_blur_texture(
+    ui: &egui::Ui,
+    rect: Rect,
+    radius: f32,
+    dark: bool,
+    intensity: f32,
+    seed: u64,
+    texture: &egui::TextureHandle,
+) {
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.rect_filled(rect, radius, censor_shade(dark, intensity, seed, 0, 0));
+    let size = texture.size_vec2();
+    painter.add(
+        egui::epaint::RectShape::filled(
+            rect,
+            egui::CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+            egui::Color32::from_gray(238),
+        )
+        .with_texture(texture.id(), crate::wallpaper::cover_uv(size, rect.size())),
+    );
+    if rect.width().min(rect.height()) > 44.0 {
+        paint_censor_eye(ui, rect.center());
     }
 }
 
@@ -2662,7 +2768,7 @@ fn paint_row_head(
     let avatar_rect = row_avatar(rect);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
     if head.blur_avatar {
-        // Censor the picture with an opaque mosaic disc; the translucent
+        // Censor the picture with an opaque frosted disc; the translucent
         // discs this replaces let the picture show through.
         paint_censor_circle(
             ui,
@@ -3482,6 +3588,36 @@ mod tests {
         }
         assert_eq!(censor_seed("m1"), censor_seed("m1"));
         assert_ne!(censor_seed("m1"), censor_seed("m2"));
+    }
+
+    /// The smooth blur is the picture itself, averaged down to a
+    /// handful of pixels: a half-black, half-white picture blurs to
+    /// greys in between, never to the sharp halves, and a heavier
+    /// intensity keeps fewer pixels than a lighter one.
+    #[test]
+    fn blurred_image_averages_the_picture_down() {
+        let mut source = image::RgbaImage::new(64, 32);
+        for (x, _y, pixel) in source.enumerate_pixels_mut() {
+            *pixel = if x < 32 {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            };
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(source)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let blurred = blurred_image(bytes.get_ref(), blur_side(0.5)).unwrap();
+        assert!(blurred.width() <= blur_side(0.5) as usize);
+        assert!(blurred.height() <= blur_side(0.5) as usize);
+        let middle = blurred.pixels[blurred.width() / 2];
+        assert!(
+            (40..=215).contains(&middle.r()),
+            "the seam melts to grey, got {middle:?}"
+        );
+        assert!(blur_side(1.0) < blur_side(0.0));
+        assert!(blurred_image(b"not a picture", 16).is_none());
     }
 
     /// The list's title is asked for by itself, in the reader's language: a

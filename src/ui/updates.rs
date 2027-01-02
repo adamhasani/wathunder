@@ -1045,7 +1045,7 @@ fn post(
                         }
                     }
                 }
-                // Censored: no blind Try-again button under the mosaic.
+                // Censored: no blind Try-again button under the blur.
                 None if censored => {}
                 None => missing(
                     ui,
@@ -1068,7 +1068,7 @@ fn post(
         Content::Video { caption, media, .. } => {
             ui.painter().rect_filled(card, radius, Color32::BLACK);
             // A censored clip does not start: its sound would give it
-            // away, and the mosaic covers the card in the viewer anyway.
+            // away, and the blur covers the card in the viewer anyway.
             let path = if censored {
                 None
             } else {
@@ -1088,7 +1088,7 @@ fn post(
                     playing,
                     actions,
                 ),
-                // Censored: nothing under the mosaic, and no blind
+                // Censored: nothing under the blur, and no blind
                 // Try-again button to click through it.
                 None if censored => {}
                 None => {

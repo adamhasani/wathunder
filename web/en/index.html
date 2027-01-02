@@ -1420,5 +1420,98 @@
   }
 })();
 </script>
+<script>
+/* ---- ganti bahasa ID/EN tanpa refresh: tukar teks di tempat ---- */
+(function(){
+  var toggle = document.querySelector(".topbar a[hreflang]");
+  if (!toggle || !window.fetch || !window.DOMParser || !history.pushState) return;
+  var cache = {};
+  function langOf(path){ return path.indexOf("/en") === 0 ? "en" : "id"; }
+  function pathOf(lang){ return lang === "en" ? "/en/" : "/"; }
+  function textNodes(root){
+    var out = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(n){
+        var p = n.parentNode && n.parentNode.nodeName;
+        return (p === "SCRIPT" || p === "STYLE") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walker.nextNode()) out.push(walker.currentNode);
+    return out;
+  }
+  function load(lang){
+    if (cache[lang]) return Promise.resolve(cache[lang]);
+    return fetch(pathOf(lang), {credentials: "same-origin"})
+      .then(function(r){ if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function(html){
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        cache[lang] = doc;
+        return doc;
+      });
+  }
+  function apply(doc, lang){
+    var mine = textNodes(document.body), theirs = textNodes(doc.body);
+    if (mine.length !== theirs.length) return false;
+    var keep = {};
+    ["dl-count", "dl-count-sr"].forEach(function(id){
+      var el = document.getElementById(id);
+      if (el) keep[id] = el.textContent;
+    });
+    for (var i = 0; i < mine.length; i++) mine[i].nodeValue = theirs[i].nodeValue;
+    Object.keys(keep).forEach(function(id){
+      var el = document.getElementById(id);
+      if (el) el.textContent = keep[id];
+    });
+    var myEls = document.body.querySelectorAll("*"), theirEls = doc.body.querySelectorAll("*");
+    if (myEls.length === theirEls.length) {
+      for (var j = 0; j < myEls.length; j++) {
+        ["aria-label", "title", "alt", "placeholder"].forEach(function(attr){
+          var v = theirEls[j].getAttribute(attr);
+          if (v === null) myEls[j].removeAttribute(attr); else myEls[j].setAttribute(attr, v);
+        });
+      }
+    }
+    document.title = doc.title;
+    var myMeta = document.head.querySelectorAll("meta[content]"), theirMeta = doc.head.querySelectorAll("meta[content]");
+    if (myMeta.length === theirMeta.length) {
+      for (var k = 0; k < myMeta.length; k++) myMeta[k].setAttribute("content", theirMeta[k].getAttribute("content"));
+    }
+    var canon = document.head.querySelector('link[rel="canonical"]');
+    var theirCanon = doc.head.querySelector('link[rel="canonical"]');
+    if (canon && theirCanon) canon.setAttribute("href", theirCanon.getAttribute("href"));
+    var sub = document.getElementById("dl-count-sub");
+    if (sub && keep["dl-count"] && keep["dl-count"] !== "144") sub.innerHTML = lang === "en"
+      ? 'Live total across all versions, fetched from <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">GitHub releases</a> when this page loads. Checksum files are not counted.'
+      : 'Total live semua versi, diambil dari <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">rilis GitHub</a> saat halaman ini dibuka. File checksum tidak ikut dihitung.';
+    document.documentElement.lang = lang;
+    var other = lang === "en" ? "id" : "en";
+    toggle.setAttribute("href", pathOf(other));
+    toggle.setAttribute("hreflang", other);
+    toggle.setAttribute("lang", other);
+    toggle.textContent = other.toUpperCase();
+    return true;
+  }
+  function swap(lang, push){
+    return load(lang).then(function(doc){
+      var y = window.scrollY;
+      if (!apply(doc, lang)) { location.href = pathOf(lang); return; }
+      if (push) history.pushState({lang: lang}, "", pathOf(lang) + location.hash);
+      window.scrollTo(0, y);
+    }).catch(function(){ location.href = pathOf(lang); });
+  }
+  toggle.addEventListener("click", function(e){
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    swap(langOf(toggle.getAttribute("href")), true);
+  });
+  window.addEventListener("popstate", function(){
+    var lang = langOf(location.pathname);
+    if (lang !== document.documentElement.lang) swap(lang, false);
+  });
+  /* prefetch bahasa lain biar klik terasa instan */
+  var other = langOf(location.pathname) === "en" ? "id" : "en";
+  if ("requestIdleCallback" in window) requestIdleCallback(function(){ load(other).catch(function(){}); });
+  else setTimeout(function(){ load(other).catch(function(){}); }, 1500);
+})();
+</script>
 </body>
 </html>

@@ -941,9 +941,9 @@
       <p class="sub" id="dl-count-sub">Total across all versions as of January 2, 2027, 8:15 PM WIB, from the <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">GitHub releases</a>. Checksum files are not counted.</p>
     </div>
     <div>
-      <div class="num none" aria-hidden="true">—</div>
+      <div class="num"><span class="sr-only" id="visit-count-sr">—</span><span aria-hidden="true"><span id="visit-count">—</span></span><span class="dot-end">.</span></div>
       <p class="lbl">Total web visits</p>
-      <p class="sub">Visits are recorded in Vercel Analytics, without cookies. The number is only visible in the owner's dashboard, so it is not shown here.</p>
+      <p class="sub" id="visit-count-sub">Counted publicly since 2 January 2027, going up each time this page is opened. Detailed analytics are still recorded in Vercel Analytics, without cookies.</p>
     </div>
   </div>
   <div class="dl">
@@ -1094,6 +1094,28 @@
       })
       .catch(function(){ /* offline / rate limit: the snapshot number stays */ });
   })();
+
+  /* ---- hitungan kunjungan publik (Abacus, gratis tanpa akun; mulai dari nol) ---- */
+  (function(){
+    var el = document.getElementById("visit-count");
+    if (!el || !window.fetch) return;
+    var lang = document.documentElement.lang === "en" ? "en" : "id";
+    fetch("https://abacus.jasoncameron.dev/hit/wathunder-indo-dev/visits")
+      .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(d){
+        if (typeof d.value !== "number") throw new Error("bad value");
+        el.textContent = String(d.value);
+        var sr = document.getElementById("visit-count-sr");
+        if (sr) sr.textContent = String(d.value);
+      })
+      .catch(function(){
+        var sub = document.getElementById("visit-count-sub");
+        if (sub) sub.textContent = lang === "en"
+          ? "The public visit counter could not be reached right now, so no number is shown. Detailed analytics are still recorded in Vercel Analytics, without cookies."
+          : "Penghitung kunjungan publik sedang tidak bisa dihubungi, jadi angkanya tidak ditampilkan. Analitik rinci tetap tercatat di Vercel Analytics, tanpa cookie.";
+      });
+  })();
+
 
   /* ---- OS detection ---- */
   var ua = navigator.userAgent || "";
@@ -1452,7 +1474,7 @@
     var mine = textNodes(document.body), theirs = textNodes(doc.body);
     if (mine.length !== theirs.length) return false;
     var keep = {};
-    ["dl-count", "dl-count-sr"].forEach(function(id){
+    ["dl-count", "dl-count-sr", "visit-count", "visit-count-sr"].forEach(function(id){
       var el = document.getElementById(id);
       if (el) keep[id] = el.textContent;
     });
@@ -1482,6 +1504,10 @@
     if (sub && keep["dl-count"] && keep["dl-count"] !== "144") sub.innerHTML = lang === "en"
       ? 'Live total across all versions, fetched from <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">GitHub releases</a> when this page loads. Checksum files are not counted.'
       : 'Total live semua versi, diambil dari <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">rilis GitHub</a> saat halaman ini dibuka. File checksum tidak ikut dihitung.';
+    var vsub = document.getElementById("visit-count-sub");
+    if (vsub && keep["visit-count"] === "—") vsub.textContent = lang === "en"
+      ? "The public visit counter could not be reached right now, so no number is shown. Detailed analytics are still recorded in Vercel Analytics, without cookies."
+      : "Penghitung kunjungan publik sedang tidak bisa dihubungi, jadi angkanya tidak ditampilkan. Analitik rinci tetap tercatat di Vercel Analytics, tanpa cookie.";
     document.documentElement.lang = lang;
     var other = lang === "en" ? "id" : "en";
     toggle.setAttribute("href", pathOf(other));

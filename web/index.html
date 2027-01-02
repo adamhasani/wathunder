@@ -6,7 +6,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
 <meta name="description" content="WAThunder: klien WhatsApp desktop native Rust untuk Windows, Linux, dan macOS. Chat tanpa browser ±114 MB RAM, anti-hapus, view-once utuh, terjemahan, transkrip voice note. Unduh gratis." />
-<link rel="icon" href="data:," />
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png" />
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png" />
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png" />
+<link rel="alternate" hreflang="id" href="https://wathunder.indo.dev/" />
+<link rel="alternate" hreflang="en" href="https://wathunder.indo.dev/en/" />
+<link rel="alternate" hreflang="x-default" href="https://wathunder.indo.dev/" />
 <title>WAThunder — WhatsApp Desktop Ringan Tanpa Browser | Unduh Gratis</title>
 <link rel="canonical" href="https://wathunder.indo.dev/" />
 <meta name="robots" content="index,follow" />
@@ -16,7 +22,12 @@
 <meta property="og:description" content="Klien WhatsApp desktop native Rust untuk Windows, Linux, dan macOS. Chat tanpa browser, anti-hapus, view-once utuh, terjemahan, transkrip voice note. Unduh gratis." />
 <meta property="og:url" content="https://wathunder.indo.dev/" />
 <meta property="og:locale" content="id_ID" />
-<meta name="twitter:card" content="summary" />
+<meta property="og:locale:alternate" content="en_US" />
+<meta property="og:image" content="https://wathunder.indo.dev/assets/og-image.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content="https://wathunder.indo.dev/assets/og-image.png" />
 <meta name="twitter:title" content="WAThunder — WhatsApp Desktop Ringan Tanpa Browser" />
 <meta name="twitter:description" content="Klien WhatsApp desktop native Rust. Chat tanpa browser, anti-hapus, view-once utuh, terjemahan, transkrip VN. Unduh gratis." />
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"WAThunder","url":"https://wathunder.indo.dev/","applicationCategory":"CommunicationApplication","operatingSystem":"Windows, Linux, macOS","offers":{"@type":"Offer","price":"0","priceCurrency":"IDR"},"description":"Klien WhatsApp desktop native Rust tanpa browser."}</script>
@@ -550,6 +561,7 @@
 <header class="topbar">
   <a class="brand" href="#atas">wathunder<sup>®</sup></a>
   <span class="ver mono">v0.23.25</span>
+  <a href="/en/" hreflang="en" lang="en" style="color:#fff;text-decoration:none;font-size:.92rem;font-weight:700;opacity:.85">EN</a>
   <nav aria-label="Isi halaman">
     <a href="#fitur">Fitur</a>
     <a href="#coba">Coba</a>
@@ -924,9 +936,9 @@
   <p class="lede">Langsung dari rilis GitHub <code>adamhasani/wathunder</code>. Tidak ada installer pihak ketiga dan tidak ada aplikasi bundelan.</p>
   <div class="stats">
     <div>
-      <div class="num"><span class="sr-only">144</span><span aria-hidden="true"><span class="count" data-count="144">144</span></span><span class="dot-end">.</span></div>
+      <div class="num"><span class="sr-only" id="dl-count-sr">144</span><span aria-hidden="true"><span class="count" id="dl-count" data-count="144">144</span></span><span class="dot-end">.</span></div>
       <p class="lbl">Unduhan paket dari GitHub</p>
-      <p class="sub">Total semua versi per 2 Januari 2027, 20.15 WIB, dari <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">rilis GitHub</a>. File checksum tidak ikut dihitung.</p>
+      <p class="sub" id="dl-count-sub">Total semua versi per 2 Januari 2027, 20.15 WIB, dari <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">rilis GitHub</a>. File checksum tidak ikut dihitung.</p>
     </div>
     <div>
       <div class="num none" aria-hidden="true">—</div>
@@ -1054,6 +1066,34 @@
   "use strict";
   var REL = "https://github.com/adamhasani/wathunder/releases/download/v0.23.25/";
   var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---- hitungan unduhan live dari GitHub API (fallback snapshot 144) ---- */
+  (function(){
+    var el = document.getElementById("dl-count");
+    if (!el || !window.fetch) return;
+    var lang = document.documentElement.lang === "en" ? "en" : "id";
+    fetch("https://api.github.com/repos/adamhasani/wathunder/releases?per_page=100", {headers: {"Accept": "application/vnd.github+json"}})
+      .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(rels){
+        var total = 0;
+        rels.forEach(function(rel){
+          (rel.assets || []).forEach(function(a){
+            if (!/checksums/i.test(a.name)) total += a.download_count || 0;
+          });
+        });
+        if (!total) return;
+        el.setAttribute("data-count", String(total));
+        var sr = document.getElementById("dl-count-sr");
+        if (sr) sr.textContent = String(total);
+        /* bila animasi hitung sudah selesai/lewat, tampilkan angka live langsung */
+        if (el.getBoundingClientRect().top < window.innerHeight) el.textContent = String(total);
+        var sub = document.getElementById("dl-count-sub");
+        if (sub) sub.innerHTML = lang === "en"
+          ? 'Live total across all versions, fetched from <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">GitHub releases</a> when this page loads. Checksum files are not counted.'
+          : 'Total live semua versi, diambil dari <a href="https://github.com/adamhasani/wathunder/releases" target="_blank" rel="noopener">rilis GitHub</a> saat halaman ini dibuka. File checksum tidak ikut dihitung.';
+      })
+      .catch(function(){ /* offline / rate limit: angka snapshot tetap tampil */ });
+  })();
 
   /* ---- deteksi OS ---- */
   var ua = navigator.userAgent || "";

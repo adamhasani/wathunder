@@ -943,7 +943,7 @@
     <div>
       <div class="num none" aria-hidden="true">—</div>
       <p class="lbl">Total kunjungan web</p>
-      <p class="sub">Belum terhitung. Halaman ini statis, tidak ada server yang mencatat kunjungan, jadi belum ada angka jujur yang bisa ditampilkan — penghitung nyata butuh layanan analitik atau server pencatat.</p>
+      <p class="sub">Kunjungan tercatat di Vercel Analytics, tanpa cookie. Angkanya hanya tampil di dashboard pemilik, jadi tidak ditampilkan di sini.</p>
     </div>
   </div>
   <div class="dl">
@@ -1513,5 +1513,7 @@
   else setTimeout(function(){ load(other).catch(function(){}); }, 1500);
 })();
 </script>
+<script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments);};</script>
+<script defer src="/_vercel/insights/script.js"></script>
 </body>
 </html>

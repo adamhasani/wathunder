@@ -943,7 +943,7 @@
     <div>
       <div class="num none" aria-hidden="true">—</div>
       <p class="lbl">Total web visits</p>
-      <p class="sub">Not counted yet. This page is static, with no server recording visits, so there is no honest number to show yet — a real counter would need an analytics service or a logging server.</p>
+      <p class="sub">Visits are recorded in Vercel Analytics, without cookies. The number is only visible in the owner's dashboard, so it is not shown here.</p>
     </div>
   </div>
   <div class="dl">
@@ -1513,5 +1513,7 @@
   else setTimeout(function(){ load(other).catch(function(){}); }, 1500);
 })();
 </script>
+<script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments);};</script>
+<script defer src="/_vercel/insights/script.js"></script>
 </body>
 </html>

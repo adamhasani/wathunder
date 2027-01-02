@@ -1125,7 +1125,8 @@ pub fn title_looks_like_sharing(title: &str) -> bool {
 pub fn screen_sharing() -> bool {
     #[cfg(target_os = "windows")]
     {
-        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::core::BOOL;
         use windows::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
         };
@@ -1138,7 +1139,7 @@ pub fn screen_sharing() -> bool {
                         let read = GetWindowTextW(hwnd, &mut buf);
                         if read > 0 {
                             let title = String::from_utf16_lossy(&buf[..read as usize]);
-                            if super::title_looks_like_sharing(&title) {
+                            if title_looks_like_sharing(&title) {
                                 *(found.0 as *mut bool) = true;
                                 return BOOL(0);
                             }

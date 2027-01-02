@@ -9681,6 +9681,30 @@ impl Worker {
             }
             return;
         }
+        // Sending a reply releases read receipts held back for that chat
+        // ("read receipts only after replying"). Reactions and edits are
+        // not replies and do not release them.
+        let reply_chats: Vec<ChatId> = match &command {
+            Command::SendText { chat, .. }
+            | Command::ReplyInteractive { chat, .. }
+            | Command::SendVoice { chat, .. }
+            | Command::SendFiles { chat, .. }
+            | Command::SendImage { chat, .. }
+            | Command::SendSticker { chat, .. }
+            | Command::SendGif { chat, .. }
+            | Command::SendLocation { chat, .. }
+            | Command::SendContact { chat, .. }
+            | Command::CreatePoll { chat, .. }
+            | Command::SendStickerPack { chat, .. } => vec![chat.clone()],
+            Command::MakeSticker {
+                chat: Some(chat), ..
+            } => vec![chat.clone()],
+            Command::Forward { to_chats, .. } => to_chats.clone(),
+            _ => Vec::new(),
+        };
+        for chat in &reply_chats {
+            self.flush_deferred_read_receipts(chat);
+        }
         match command {
             Command::ResolveMessageSecret {
                 session,
@@ -9967,7 +9991,11 @@ impl Worker {
                     }
                 });
             }
-            Command::MarkRead { chat, receipts } => self.mark_read(chat, receipts),
+            Command::MarkRead {
+                chat,
+                receipts,
+                defer_receipts,
+            } => self.mark_read(chat, receipts, defer_receipts),
             Command::MarkUnread(chat) => match self.archive.mark_unread(&chat) {
                 Ok(marked) => {
                     self.emit_chat(&chat);
@@ -13361,13 +13389,13 @@ impl Worker {
         Some((id, message, expiration))
     }
 
-    fn mark_read(&mut self, chat: ChatId, receipts: bool) {
+    fn mark_read(&mut self, chat: ChatId, receipts: bool, defer_receipts: bool) {
         let Ok(Some(row)) = self.archive.chat(&chat) else {
             return;
         };
         // Collect before advancing the archive's read position, even with read
         // receipts off: our own devices may still be told (see `receipt_goes`).
-        let ids = self
+        let mut ids = self
             .archive
             .unread_incoming(&chat, row.unread)
             .unwrap_or_default();
@@ -13378,9 +13406,41 @@ impl Worker {
         if row.unread == 0 && !row.marked_unread {
             return;
         }
+        if defer_receipts {
+            // Local unread is already cleared above; the blue ticks and
+            // the phone read-sync wait until a reply goes to this chat.
+            let _ = self
+                .archive
+                .queue_deferred_read_receipts(&chat, &ids, receipts);
+            return;
+        }
+        // Deferral off (or just turned off): anything held back goes now.
+        let (held, held_wanted) = self
+            .archive
+            .take_deferred_read_receipts(&chat)
+            .unwrap_or_default();
+        for held_id in held {
+            if !ids.contains(&held_id) {
+                ids.push(held_id);
+            }
+        }
         let _ = self.archive.queue_read_sync(&chat);
         self.pump_read_sync();
-        self.send_read_receipts(chat, ids, receipts);
+        self.send_read_receipts(chat, ids, receipts || held_wanted);
+    }
+
+    /// A reply is going to `chat`: release any read receipts held back
+    /// for it, plus the phone read-sync that was held with them.
+    fn flush_deferred_read_receipts(&mut self, chat: &str) {
+        let Ok((ids, wanted)) = self.archive.take_deferred_read_receipts(chat) else {
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let _ = self.archive.queue_read_sync(chat);
+        self.pump_read_sync();
+        self.send_read_receipts(chat.to_owned(), ids, wanted);
     }
 
     fn pump_read_sync(&mut self) {
@@ -32125,7 +32185,7 @@ mod receipt_tests {
         worker.store_message(incoming("a", 100), None, None);
         worker.store_message(incoming("b", 200), None, None);
         assert_eq!(unread(&worker), 2);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         assert_eq!(unread(&worker), 0);
         assert_eq!(
             worker.archive.pending_reads().unwrap(),
@@ -32152,7 +32212,7 @@ mod receipt_tests {
     async fn a_failed_read_sync_stays_queued_until_it_succeeds() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.store_message(incoming("a", 100), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         let now = Instant::now();
         assert!(worker.read_sync.start(PEER, 100, now));
         worker
@@ -32170,7 +32230,7 @@ mod receipt_tests {
         assert!(!worker.read_sync.start("another-chat", 200, Instant::now()));
         // A new local read stays queued while the shared collection backs off.
         worker.store_message(incoming("b", 200), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         assert!(
             worker
                 .read_sync
@@ -32224,7 +32284,7 @@ mod receipt_tests {
     async fn a_chat_marked_unread_on_the_phone_shows_the_empty_dot() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.store_message(incoming("a", 100), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         phone_marks(&mut worker, false).await;
         assert!(marked(&worker));
         assert_eq!(unread(&worker), 0, "the phone's mark invents no count");
@@ -32240,7 +32300,7 @@ mod receipt_tests {
     async fn a_chat_marked_unread_here_reaches_the_phone_and_opening_it_reads_it() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.store_message(incoming("a", 100), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         worker.archive.finish_read_sync(PEER, i64::MAX).unwrap();
         worker
             .handle_command(Command::MarkUnread(PEER.into()))
@@ -32265,7 +32325,7 @@ mod receipt_tests {
         assert!(worker.archive.pending_unreads().unwrap().is_empty());
         // Opening the chat reads it, and the read goes to the phone even
         // though no message was pending, since that clears the phone's mark.
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         assert!(!marked(&worker));
         assert_eq!(worker.archive.pending_reads().unwrap().len(), 1);
     }
@@ -32547,7 +32607,7 @@ mod receipt_tests {
     fn rapid_messages_keep_distinct_read_positions_within_the_same_second() {
         let (mut worker, _events, _inbox, _wa) = worker();
         worker.store_message(incoming("first", 100), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         worker.store_message(incoming("second", 100), None, None);
         worker.store_message(incoming("third", 100), None, None);
         assert_eq!(unread(&worker), 2);
@@ -32676,7 +32736,7 @@ mod receipt_tests {
             .insert_message(&notice, None)
             .expect("timer notice");
 
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         assert_eq!(worker.archive.read_through(PEER).unwrap(), Some(100));
 
         worker.store_message(incoming("late-delivery", 300), None, None);
@@ -34353,7 +34413,7 @@ mod receipt_tests {
         worker.archive.bump_unread(LIST).unwrap();
         // The contact's own chat, already holding an older message.
         worker.store_message(incoming("old", 50), None, None);
-        worker.mark_read(PEER.into(), false);
+        worker.mark_read(PEER.into(), false, false);
         // A list of another contact, never known under a privacy id.
         let stranger = "12025550123@s.whatsapp.net";
         worker.archive.ensure_chat(other_list, "~Stranger").unwrap();

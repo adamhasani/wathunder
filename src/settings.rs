@@ -1248,6 +1248,8 @@ impl Settings {
 #[serde(default)]
 pub struct AccountSettings {
     pub send_read_receipts: bool,
+    /// Hold read receipts until a reply is sent to that chat.
+    pub read_receipts_after_reply: bool,
     pub send_typing: bool,
     #[serde(alias = "auto_download_images")]
     pub auto_download: bool,
@@ -1335,6 +1337,7 @@ impl Default for AccountSettings {
     fn default() -> Self {
         Self {
             send_read_receipts: true,
+            read_receipts_after_reply: false,
             send_typing: true,
             auto_download: true,
             last_chat: None,
@@ -1356,6 +1359,7 @@ impl AccountSettings {
     pub fn from_legacy(settings: &Settings) -> Self {
         Self {
             send_read_receipts: settings.send_read_receipts,
+            read_receipts_after_reply: false,
             send_typing: settings.send_typing,
             auto_download: settings.auto_download,
             last_chat: settings.last_chat.clone(),

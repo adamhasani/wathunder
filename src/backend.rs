@@ -441,6 +441,8 @@ pub enum Command {
     MarkRead {
         chat: ChatId,
         receipts: bool,
+        /// Queue receipts (and the phone read-sync) until a reply is sent.
+        defer_receipts: bool,
     },
     /// Marks a chat with nothing pending as unread, here and on the phone.
     MarkUnread(ChatId),

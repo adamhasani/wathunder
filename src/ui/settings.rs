@@ -938,6 +938,14 @@ fn sections(app: &App) -> Vec<Section> {
         |settings| &mut settings.send_read_receipts,
     );
     privacy.account_toggle(
+        translated(locale, "Read receipts only after replying"),
+        translated(
+            locale,
+            "Opening a chat sends no blue ticks. They go out when you reply to that chat. Reading on your phone still sends them from there.",
+        ),
+        |settings| &mut settings.read_receipts_after_reply,
+    );
+    privacy.account_toggle(
         translated(locale, "Show when you are typing"),
         "",
         |settings| &mut settings.send_typing,

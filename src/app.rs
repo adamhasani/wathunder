@@ -8440,6 +8440,7 @@ impl App {
         self.backend.send(Command::MarkRead {
             chat: chat.to_owned(),
             receipts: self.account().settings.send_read_receipts,
+            defer_receipts: self.account().settings.read_receipts_after_reply,
         });
     }
 
@@ -27335,7 +27336,7 @@ mod tests {
         assert!(other_commands.try_recv().is_err());
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Command::MarkRead { chat, receipts: false } if chat == "counted@s.whatsapp.net"
+            Command::MarkRead { chat, receipts: false, .. } if chat == "counted@s.whatsapp.net"
         ));
         assert!(commands.try_recv().is_err());
 
@@ -27349,7 +27350,7 @@ mod tests {
         app.apply(Action::MarkAllRead, &egui::Context::default());
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Command::MarkRead { chat, receipts: false } if chat == "archived@s.whatsapp.net"
+            Command::MarkRead { chat, receipts: false, .. } if chat == "archived@s.whatsapp.net"
         ));
         assert!(commands.try_recv().is_err());
         assert!(app.chats[2].looks_unread(), "a locked chat stays unread");

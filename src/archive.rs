@@ -278,6 +278,14 @@ CREATE INDEX IF NOT EXISTS edit_ids_by_message ON edit_ids (chat, id);
 CREATE TRIGGER IF NOT EXISTS delete_edit_ids AFTER DELETE ON messages BEGIN
     DELETE FROM edit_ids WHERE chat = OLD.chat AND id = OLD.id;
 END;
+-- Read receipts held back until a reply is sent to the chat.
+CREATE TABLE IF NOT EXISTS deferred_read_receipts (
+    chat TEXT NOT NULL,
+    id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    wanted INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (chat, id)
+);
 CREATE TABLE IF NOT EXISTS communities (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1523,6 +1531,48 @@ impl Archive {
             )
             .optional()
             .map(Option::flatten)
+    }
+
+    /// Holds read receipts for `chat` until a reply is sent there.
+    pub fn queue_deferred_read_receipts(
+        &self,
+        chat: &str,
+        ids: &[(String, String)],
+        wanted: bool,
+    ) -> Result<()> {
+        for (id, sender) in ids {
+            self.connection.execute(
+                "INSERT INTO deferred_read_receipts (chat, id, sender, wanted)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chat, id) DO UPDATE SET sender = excluded.sender,
+                     wanted = MAX(wanted, excluded.wanted)",
+                params![chat, id, sender, wanted],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Takes the held-back receipts for `chat`: the ids with their senders,
+    /// and whether any of them wanted a visible receipt.
+    pub fn take_deferred_read_receipts(&self, chat: &str) -> Result<(Vec<(String, String)>, bool)> {
+        let rows: Vec<(String, String, bool)> = self
+            .connection
+            .prepare("SELECT id, sender, wanted FROM deferred_read_receipts WHERE chat = ?1")?
+            .query_map(params![chat], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        self.connection.execute(
+            "DELETE FROM deferred_read_receipts WHERE chat = ?1",
+            params![chat],
+        )?;
+        let wanted = rows.iter().any(|(_, _, wanted)| *wanted);
+        Ok((
+            rows.into_iter()
+                .map(|(id, sender, _)| (id, sender))
+                .collect(),
+            wanted,
+        ))
     }
 
     pub fn queue_read_sync(&self, id: &str) -> Result<()> {
@@ -7800,6 +7850,31 @@ pub(crate) mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, vec!["m2", "m1"], "receipts name only real messages");
+    }
+
+    #[test]
+    fn deferred_read_receipts_wait_for_the_reply() {
+        let archive = Archive::in_memory().expect("opens");
+        let chat = "1@s.whatsapp.net";
+        archive
+            .queue_deferred_read_receipts(
+                chat,
+                &[("m1".into(), chat.into()), ("m2".into(), chat.into())],
+                true,
+            )
+            .expect("queue");
+        // Queueing the same message again does not duplicate it.
+        archive
+            .queue_deferred_read_receipts(chat, &[("m1".into(), chat.into())], false)
+            .expect("requeue");
+        let (ids, wanted) = archive.take_deferred_read_receipts(chat).expect("take");
+        assert_eq!(ids.len(), 2);
+        assert!(wanted);
+        // Taken once: a second reply releases nothing.
+        let (ids, _) = archive
+            .take_deferred_read_receipts(chat)
+            .expect("take again");
+        assert!(ids.is_empty());
     }
 
     #[test]

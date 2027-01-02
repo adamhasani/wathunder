@@ -17,7 +17,8 @@
 <p align="center"><strong>WhatsApp, native and fast.</strong><br>A lightweight WhatsApp app for Linux, macOS, and Windows.</p>
 
 <p align="center">
-  <a href="https://github.com/adamhasani/wathunder/releases"><strong>Download</strong></a> ·
+  <a href="https://wathunder.indo.dev/"><strong>Website &amp; Download</strong></a> ·
+  <a href="https://github.com/adamhasani/wathunder/releases">Releases</a> ·
   <a href="https://github.com/adamhasani/wathunder#readme">Getting started</a> ·
   <a href="https://github.com/adamhasani/wathunder#readme">User guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>

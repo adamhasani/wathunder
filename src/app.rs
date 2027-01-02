@@ -3390,8 +3390,6 @@ impl App {
         self.events_hidden = prev_hidden;
     }
 
-    /// Sends a desktop notification for an unseen incoming message.
-    #[cfg(test)]
     /// Best-effort screen-sharing guess, rechecked at most every 2 seconds.
     pub fn screen_sharing(&mut self) -> bool {
         if let Some((at, sharing)) = self.sharing_checked
@@ -3421,6 +3419,8 @@ impl App {
         }
     }
 
+    /// Sends a desktop notification for an unseen incoming message.
+    #[cfg(test)]
     fn maybe_notify(&mut self, chat_id: &str, message: &Message) {
         self.deliver_notification(chat_id, message, NOTIFY_MAX_AGE, self.window_focused);
     }

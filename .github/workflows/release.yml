@@ -201,8 +201,8 @@ jobs:
 
   macos:
     name: macOS universal app
-    # Disabled in this fork: it needs upstream's Apple signing secrets.
-    if: false
+    # Unsigned in this fork: no Apple Developer ID, so the DMG carries an
+    # ad-hoc signed app; users right-click -> Open on first launch.
     needs: release-source
     permissions:
       contents: read
@@ -242,28 +242,17 @@ jobs:
           rm -rf target
           df -h "$RUNNER_TEMP"
 
-      - uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073 # v1
-        with:
-          ruby-version: '4.0'
-      - name: Install native packaging
-        run: gem install native-packages --version 0.18.0 --no-document
-
-      - name: App bundle
+      - name: App bundle and unsigned DMG
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist/macos-input
           bash packaging/macos/bundle.sh universal/wathunder dist/macos-input/WAThunder.app "$version"
           cp README.md LICENSE THIRD-PARTY-NOTICES.md dist/macos-input/
-
-      - name: Package, sign and notarize macOS app
-        run: |
-          native-packages build \
-            --version "${GITHUB_REF_NAME#v}" --target macos-universal --defer-recipes \
-            --output "$RUNNER_TEMP/macos-packages"
-          cp "$RUNNER_TEMP/macos-packages/packages/macos-universal/dmg/"*.dmg dist/
-
-      - name: Verify the notarized release app
-        run: bash packaging/macos/verify.sh "dist/wathunder-${GITHUB_REF_NAME}-macos-universal.dmg"
+          lipo dist/macos-input/WAThunder.app/Contents/MacOS/zapfast -verify_arch x86_64 arm64
+          hdiutil create -volname "WAThunder ${GITHUB_REF_NAME}" \
+            -srcfolder dist/macos-input -ov -format UDZO \
+            "dist/wathunder-${GITHUB_REF_NAME}-macos-universal.dmg"
+          rm -rf dist/macos-input
 
       - name: Attest macOS package
         continue-on-error: true
@@ -321,7 +310,7 @@ jobs:
 
   publish:
     name: GitHub release
-    needs: [build]
+    needs: [build, macos]
     runs-on: ubuntu-latest
     environment: release-signing
     permissions:

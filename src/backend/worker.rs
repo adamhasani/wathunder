@@ -1579,6 +1579,8 @@ pub async fn run(
         wasa_bot_failure_pending: false,
         bot_key_status: BotKeyStatus::default(),
         android_profile,
+        bot_desktop_until: None,
+        bot_pending: VecDeque::new(),
         bot_edit_placeholders: HashMap::new(),
         downloads: HashSet::new(),
         motion_downloads: HashMap::new(),
@@ -1729,6 +1731,7 @@ pub async fn run(
                 worker.expire_timer_acks();
                 worker.prune_waiting_receipts();
                 worker.reconcile_call().await;
+                worker.expire_bot_desktop().await;
             }
         }
     }
@@ -2416,6 +2419,19 @@ struct Worker {
     /// desktop/web one official ZapFast uses. Read from Settings at spawn;
     /// a change reconnects.
     android_profile: bool,
+    /// While set, the login profile is temporarily desktop even though
+    /// `android_profile` is on: a prompt to a bot (Muse, Meta AI) only
+    /// gets answered on the desktop profile, while view-once only
+    /// arrives whole on the Android one, and WhatsApp decides both from
+    /// the login payload of the one connection. So sending to a bot
+    /// reconnects as desktop, waits for the reply, then reconnects
+    /// back to Android at this deadline. A view-once that lands inside
+    /// the window still arrives as a placeholder; that is the honest
+    /// remainder of the trade-off.
+    bot_desktop_until: Option<Instant>,
+    /// Bot sends queued while the desktop reconnect is still coming up;
+    /// replayed through the command channel once connected.
+    bot_pending: VecDeque<Command>,
     /// Failure-notice placeholder row id for a readable bot reply that later
     /// received undecryptable edit chunks, keyed by `(chat, target_id)`.
     bot_edit_placeholders: HashMap<(ChatId, String), String>,
@@ -4204,6 +4220,36 @@ impl Worker {
         }
     }
 
+    /// A bot reply landed inside the desktop window: come back to the
+    /// Android profile shortly, giving streaming edits a grace period
+    /// (each further chunk extends it again through here).
+    fn note_bot_reply(&mut self) {
+        if self.bot_desktop_until.is_some() {
+            self.bot_desktop_until = Some(Instant::now() + Duration::from_secs(20));
+        }
+    }
+
+    /// The desktop window for a bot prompt ran out: reconnect as
+    /// Android so view-once arrives whole again.
+    async fn expire_bot_desktop(&mut self) {
+        if self
+            .bot_desktop_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.bot_desktop_until = None;
+            // A send still queued never reached the desktop connection;
+            // replay it so it fails or goes the ordinary way.
+            for pending in std::mem::take(&mut self.bot_pending) {
+                let _ = self.commands.send(pending);
+            }
+            log::info!("bot window over: reconnecting with the Android profile");
+            if self.handle.is_some() {
+                self.stop_bot().await;
+                self.start_bot().await;
+            }
+        }
+    }
+
     async fn start_bot(&mut self) {
         let path = self.dirs.session_db();
         if matches!(path.try_exists(), Ok(false))
@@ -4244,7 +4290,7 @@ impl Worker {
                 // after pairing. Set explicitly both ways: a reconnect in
                 // this process must not inherit the previous profile.
                 if bot.client().pn().is_some() {
-                    let profile = if self.android_profile {
+                    let profile = if self.android_profile && self.bot_desktop_until.is_none() {
                         log::info!("logging in with the Android profile (anti view-once)");
                         whatsapp_rust::ClientProfile::android("13")
                     } else {
@@ -5434,6 +5480,9 @@ impl Worker {
                 self.request_status_feed();
                 self.emit_status_audience();
                 self.retry_waiting_placeholders();
+                for pending in std::mem::take(&mut self.bot_pending) {
+                    let _ = self.commands.send(pending);
+                }
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
                 self.pump_poll_votes();
@@ -7100,6 +7149,7 @@ impl Worker {
                         }
                         if crate::model::is_bot(&chat) && !from_me {
                             log::info!("bot reply edit received (streaming chunk)");
+                            self.note_bot_reply();
                         }
                         if let Ok(true) = self
                             .archive
@@ -7171,6 +7221,7 @@ impl Worker {
             // Kind only, never the text: the log is attached to bug
             // reports. This tells a reply that arrived and was filed from
             // one the server never sent.
+            self.note_bot_reply();
             log::info!(
                 "bot reply filed as {}",
                 match &content {
@@ -9559,6 +9610,53 @@ impl Worker {
             } if self.blocklist.contains(&self.canonical_str(chat)) => Some(chat),
             _ => None,
         };
+        // A prompt to a bot only gets answered on the desktop login
+        // profile; view-once only arrives whole on the Android one.
+        // With Android chosen, a bot send therefore reconnects as
+        // desktop first, queues until that connection is up, and the
+        // profile returns to Android once the reply lands (or the
+        // window runs out). See `bot_desktop_until`.
+        if self.android_profile
+            && let Some(chat) = destination
+            && crate::model::is_bot(chat)
+            && matches!(
+                command,
+                Command::SendText { .. }
+                    | Command::SendVoice { .. }
+                    | Command::SendFiles { .. }
+                    | Command::SendImage { .. }
+                    | Command::SendSticker { .. }
+                    | Command::SendGif { .. }
+                    | Command::SendLocation { .. }
+                    | Command::SendContact { .. }
+                    | Command::ReplyInteractive { .. }
+            )
+        {
+            if self.bot_desktop_until.is_none() {
+                log::info!("bot send on the Android profile: reconnecting as desktop");
+                self.bot_desktop_until = Some(Instant::now() + Duration::from_secs(180));
+                self.bot_pending.push_back(command);
+                if self.handle.is_some() {
+                    self.stop_bot().await;
+                    self.start_bot().await;
+                } else {
+                    // Nothing to reconnect: replay through the channel
+                    // so the send fails the ordinary way, not silently.
+                    for pending in std::mem::take(&mut self.bot_pending) {
+                        let _ = self.commands.send(pending);
+                    }
+                    self.bot_desktop_until = None;
+                }
+                return;
+            }
+            if !matches!(self.status, LinkStatus::Connected) {
+                self.bot_pending.push_back(command);
+                return;
+            }
+            // Already desktop for this bot: each further prompt buys
+            // the reply another window.
+            self.bot_desktop_until = Some(Instant::now() + Duration::from_secs(180));
+        }
         let writable = |chat: &str| match &command {
             Command::Forward { .. } => self.forward_writable(chat),
             _ => self.destination_writable(chat),
@@ -10233,6 +10331,11 @@ impl Worker {
             Command::SetAndroidProfile(android) => {
                 if self.android_profile != android {
                     self.android_profile = android;
+                    // The person's own choice replaces any bot window.
+                    self.bot_desktop_until = None;
+                    for pending in std::mem::take(&mut self.bot_pending) {
+                        let _ = self.commands.send(pending);
+                    }
                     // The login payload is built at connect; reconnect so
                     // the new profile is the one the server sees.
                     if self.handle.is_some() {
@@ -27828,6 +27931,8 @@ mod receipt_tests {
             wasa_bot_failure_pending: false,
             bot_key_status: BotKeyStatus::default(),
             android_profile: false,
+            bot_desktop_until: None,
+            bot_pending: VecDeque::new(),
             bot_edit_placeholders: HashMap::new(),
             downloads: HashSet::new(),
             motion_downloads: HashMap::new(),

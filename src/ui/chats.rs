@@ -1052,8 +1052,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
                 pinned: false,
                 blurred: app.settings.blur_chat_list
                     && app.settings.blur_names
-                    && !response.hovered()
-                    && !row.open,
+                    && !response.hovered(),
                 blur_avatar: app.settings.blur_chat_list
                     && app.settings.blur_avatars
                     && !response.hovered(),
@@ -1094,11 +1093,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
             ((badge_right - left) * 0.4).max(0.0),
             1,
         );
-        if app.settings.blur_chat_list
-            && app.settings.blur_names
-            && !response.hovered()
-            && !row.open
-        {
+        if app.settings.blur_chat_list && app.settings.blur_names && !response.hovered() {
             paint_blurred(
                 &account,
                 ui,
@@ -1120,11 +1115,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
             (badge_right - left - account_width).max(0.0),
             1,
         );
-        if app.settings.blur_chat_list
-            && app.settings.blur_previews
-            && !response.hovered()
-            && !row.open
-        {
+        if app.settings.blur_chat_list && app.settings.blur_previews && !response.hovered() {
             paint_blurred(
                 &preview,
                 ui,
@@ -1139,7 +1130,7 @@ fn all_unread_row_ltr(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow)
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     // The tooltip names the account, so it waits for the hover that
     // reveals the row anyway; while censored it says nothing.
-    if app.settings.blur_chat_list && app.settings.blur_names && !row.open {
+    if app.settings.blur_chat_list && app.settings.blur_names {
         response
     } else {
         response.bidi_hover_text(&row.account_name)
@@ -2138,10 +2129,8 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     // Decided before anything beside the preview is painted, so the
     // sender, draft label, ticks and kind icon are never drawn under a
     // translucent cover for glyphs to show through.
-    let censor_preview = app.settings.blur_chat_list
-        && app.settings.blur_previews
-        && !response.hovered()
-        && !selected;
+    let censor_preview =
+        app.settings.blur_chat_list && app.settings.blur_previews && !response.hovered();
     if ui.is_rect_visible(rect) {
         let picture = app.avatar(&chat.id);
         let community = super::communities::chat_badge(app, chat);
@@ -2175,8 +2164,7 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 pinned: chat.pinned,
                 blurred: app.settings.blur_chat_list
                     && app.settings.blur_names
-                    && !response.hovered()
-                    && !selected,
+                    && !response.hovered(),
                 blur_avatar: app.settings.blur_chat_list
                     && app.settings.blur_avatars
                     && !response.hovered(),
@@ -2501,6 +2489,8 @@ pub(super) fn paint_blurred(
 #[derive(Clone, Copy)]
 pub(super) struct BlurConfig {
     pub(super) media: bool,
+    /// Blur message bubble contents until hovered.
+    pub(super) chat_text: bool,
     pub(super) idle: bool,
     pub(super) idle_seconds: u32,
     pub(super) intensity: f32,
@@ -2515,6 +2505,7 @@ fn blur_config_id() -> egui::Id {
 pub(super) fn publish_blur_config(app: &App, ui: &egui::Ui) {
     let config = BlurConfig {
         media: app.settings.blur_media,
+        chat_text: app.settings.blur_chat_list && app.settings.blur_previews,
         idle: app.settings.blur_idle,
         idle_seconds: app.settings.blur_idle_seconds,
         intensity: app.settings.blur_intensity,

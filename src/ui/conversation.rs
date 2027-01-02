@@ -696,6 +696,34 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                 if block.clicked() {
                     app.actions.push(Action::OpenInfo(chat.id.clone()));
                 }
+                // The open chat's name blurs like its list row; hovering
+                // the header block reveals it.
+                if app.settings.blur_chat_list
+                    && app.settings.blur_names
+                    && text.is_positive()
+                    && !ui.rect_contains_pointer(block.rect)
+                {
+                    super::chats::paint_censor(
+                        ui,
+                        text.expand(2.0),
+                        8.0,
+                        palette.dark,
+                        app.settings.blur_intensity,
+                        super::chats::censor_seed(&chat.id),
+                        false,
+                    );
+                    if app.settings.blur_avatars && avatar.is_positive() {
+                        super::chats::paint_censor_circle(
+                            ui,
+                            avatar.center(),
+                            avatar.width() / 2.0,
+                            palette.dark,
+                            app.settings.blur_intensity,
+                            super::chats::censor_seed(&chat.id),
+                            false,
+                        );
+                    }
+                }
                 // The item and the width that has to hold it are measured from
                 // the same localized label: a translation wider than the
                 // English one would otherwise be clipped.
@@ -6003,6 +6031,23 @@ fn bubble(
             }
         },
     );
+    // Blur chat contents: the whole bubble is censored until the pointer
+    // is over it, like the chat list rows.
+    if let Some(bubble) = &response
+        && super::chats::blur_config(ui.ctx()).is_some_and(|config| config.chat_text)
+        && !ui.rect_contains_pointer(bubble.rect)
+    {
+        let config = super::chats::blur_config(ui.ctx()).unwrap();
+        super::chats::paint_censor(
+            ui,
+            bubble.rect,
+            12.0,
+            config.dark,
+            config.intensity,
+            super::chats::censor_seed(&message.id),
+            false,
+        );
+    }
     response
 }
 

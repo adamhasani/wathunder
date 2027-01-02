@@ -613,11 +613,11 @@
     </div>
 
     <div class="hero-cta" id="hero-cta">
-      <a class="btn" id="cta-main" href="https://github.com/adamhasani/wathunder/releases/download/v0.23.25/wathunder-v0.23.25-x86_64-pc-windows-msvc.msi">
+      <a class="btn" id="cta-main" href="#unduh">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 20h16"/></svg>
-        <span id="cta-main-label">Unduh untuk Windows</span>
+        <span id="cta-main-label">Unduh</span>
       </a>
-      <p class="meta" id="cta-note">Installer MSI, 32,7 MB, Windows 10/11 64-bit. Gratis dan open source.</p>
+      <p class="meta" id="cta-note">Untuk Windows, Linux, dan macOS — pilih paketmu di bagian Unduh. Gratis dan open source.</p>
     </div>
     <div class="hero-scroll-hint" id="scroll-hint" aria-hidden="true">gulir ↓</div>
   </section>
@@ -1044,7 +1044,7 @@
   <div class="foot-word" aria-hidden="true">wathunder<span class="bolt">.</span></div>
 </footer>
 
-<a class="sticky-dl" id="sticky-dl" href="https://github.com/adamhasani/wathunder/releases/download/v0.23.25/wathunder-v0.23.25-x86_64-pc-windows-msvc.msi">
+<a class="sticky-dl" id="sticky-dl" href="#unduh">
   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 20h16"/></svg>
   <span id="sticky-dl-label">Unduh</span><small>v0.23.25</small>
 </a>
@@ -1073,10 +1073,9 @@
   var stickyDl = document.getElementById("sticky-dl");
   var stickyLabel = document.getElementById("sticky-dl-label");
   if (packages[os]) {
-    cta.href = REL + packages[os].file;
-    ctaLabel.textContent = packages[os].label;
-    ctaNote.textContent = packages[os].note;
-    if (stickyDl) { stickyDl.href = REL + packages[os].file; stickyLabel.textContent = "Unduh"; }
+    cta.href = "#unduh";
+    ctaLabel.textContent = "Unduh";
+    if (stickyDl) { stickyDl.href = "#unduh"; stickyLabel.textContent = "Unduh"; }
     var row = document.querySelector('.dl-row[data-os="' + os + '"]');
     if (row) { row.classList.add("is-reco"); var tag = row.querySelector(".reco"); if (tag) tag.hidden = false; }
   } else if (os === "mac") {

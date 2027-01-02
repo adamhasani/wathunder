@@ -467,6 +467,48 @@ fn translation_target_default() -> String {
     crate::translate::DEFAULT_TARGET.to_owned()
 }
 
+fn composer_translate_default() -> bool {
+    true
+}
+
+fn blur_notifications_default() -> bool {
+    true
+}
+
+fn composer_translation_target_default() -> String {
+    crate::translate::COMPOSER_DEFAULT_TARGET.to_owned()
+}
+
+/// Which chats show the composer's translate button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerTranslateScope {
+    #[default]
+    All,
+    Private,
+    Groups,
+}
+
+impl ComposerTranslateScope {
+    pub const ALL: [ComposerTranslateScope; 3] = [Self::All, Self::Private, Self::Groups];
+
+    pub fn shows(self, kind: crate::model::ChatKind) -> bool {
+        match self {
+            Self::All => kind != crate::model::ChatKind::Broadcast,
+            Self::Private => kind == crate::model::ChatKind::Direct,
+            Self::Groups => kind == crate::model::ChatKind::Group,
+        }
+    }
+
+    pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::All => crate::i18n::gettext(locale, "All chats"),
+            Self::Private => crate::i18n::gettext(locale, "Private chats only"),
+            Self::Groups => crate::i18n::gettext(locale, "Groups only"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -608,6 +650,16 @@ pub struct Settings {
     /// Notifications name the chat and sender and show the message. Off,
     /// every one says only "New message", as behind the app lock.
     pub notification_content: bool,
+    /// Blur notification content until the pointer hovers over it.
+    /// Windows notifications cannot do this, so WAThunder shows its own
+    /// popup instead while this is on. On by default.
+    #[serde(default = "blur_notifications_default")]
+    pub blur_notifications: bool,
+    /// Blur notification content automatically while the screen is
+    /// being shared (best-effort detection; see `notify::screen_sharing`).
+    /// While sharing, hovering does not reveal it. On by default.
+    #[serde(default = "blur_notifications_default")]
+    pub blur_notifications_on_share: bool,
     /// Sound for new messages, in one-to-one chats and groups alike.
     pub message_sound: NotificationSound,
     /// Sound for group messages that mention us or reply to one of ours, as
@@ -646,6 +698,19 @@ pub struct Settings {
     /// translation service; nothing is sent until Translate is picked.
     #[serde(default = "translation_target_default")]
     pub translation_target: String,
+    /// Show the translate button in the composer. On by default; off
+    /// hides it and the composer looks as it did before.
+    #[serde(default = "composer_translate_default")]
+    pub show_composer_translate: bool,
+    /// Language the composer's translate button turns a draft into
+    /// (English by default). Clicking it sends the draft's text to a
+    /// free translation service; nothing is sent until it is clicked,
+    /// and the translated draft is never sent on its own.
+    #[serde(default = "composer_translation_target_default")]
+    pub composer_translation_target: String,
+    /// Which chats show the composer's translate button.
+    #[serde(default)]
+    pub composer_translate_scope: ComposerTranslateScope,
     /// Ask GitHub hourly whether a newer release exists.
     pub check_for_updates: bool,
     /// Download verified updates in the background; restarting remains explicit.
@@ -859,6 +924,8 @@ impl Default for Settings {
             tray_icon: TrayIcon::Colour,
             notifications: true,
             notification_content: true,
+            blur_notifications: true,
+            blur_notifications_on_share: true,
             message_sound: NotificationSound::Receive,
             mention_sound: NotificationSound::Alert,
             group_sounds: true,
@@ -868,6 +935,9 @@ impl Default for Settings {
             remembered_call_proxy: None,
             android_profile: true,
             translation_target: crate::translate::DEFAULT_TARGET.to_owned(),
+            show_composer_translate: true,
+            composer_translation_target: crate::translate::COMPOSER_DEFAULT_TARGET.to_owned(),
+            composer_translate_scope: ComposerTranslateScope::All,
             check_for_updates: true,
             download_updates_automatically: false,
             save_contacts_to_phone: true,
@@ -1404,6 +1474,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composer_translate_defaults_on_english_all_chats() {
+        // An old settings file without the new fields.
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.show_composer_translate);
+        assert_eq!(settings.composer_translation_target, "en");
+        assert_eq!(
+            settings.composer_translate_scope,
+            ComposerTranslateScope::All
+        );
+        use crate::model::ChatKind;
+        assert!(ComposerTranslateScope::All.shows(ChatKind::Direct));
+        assert!(ComposerTranslateScope::All.shows(ChatKind::Group));
+        assert!(ComposerTranslateScope::Private.shows(ChatKind::Direct));
+        assert!(!ComposerTranslateScope::Private.shows(ChatKind::Group));
+        assert!(ComposerTranslateScope::Groups.shows(ChatKind::Group));
+        assert!(!ComposerTranslateScope::Groups.shows(ChatKind::Direct));
+    }
 
     /// An unknown remembered tab opens Emoji and keeps every other setting.
     #[test]

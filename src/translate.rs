@@ -40,6 +40,9 @@ pub const LANGUAGES: &[(&str, &str)] = &[
 /// The default target language.
 pub const DEFAULT_TARGET: &str = "id";
 
+/// The default language the composer's translate button turns a draft into.
+pub const COMPOSER_DEFAULT_TARGET: &str = "en";
+
 /// One translation: the words, and the language they came from when the
 /// service named it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -9853,6 +9853,19 @@ impl Worker {
                 text,
                 target,
             } => self.translate_message(chat, message, text, target),
+            Command::TranslateComposer { text, target } => {
+                let commands = self.commands.clone();
+                tokio::spawn(async move {
+                    let result = crate::translate::translate(&text, &target).await;
+                    let _ = commands.send(Command::ComposerTranslated {
+                        original: text,
+                        result,
+                    });
+                });
+            }
+            Command::ComposerTranslated { original, result } => {
+                self.emit(Event::ComposerTranslation { original, result });
+            }
             Command::TranscribeVoice {
                 chat,
                 message,
@@ -14772,7 +14785,7 @@ impl Worker {
 
     /// Loads archived messages needed to scroll to a quote.
     fn search_messages(&mut self, query: String) {
-        match self.archive.search_messages(&query, 50) {
+        match self.archive.search_messages(&query, 200) {
             Ok(mut messages) => {
                 for message in &mut messages {
                     self.polish(message);

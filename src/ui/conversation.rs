@@ -1590,6 +1590,66 @@ fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Option<bo
     reviewing_attachments(app, chat).then(|| super::attachment_preview::bar(app, ui))
 }
 
+/// The composer's translate button: the target language's code (EN by
+/// default), a spinner while it works, and an undo arrow while the draft
+/// still holds the translation. Clicking never sends anything.
+fn composer_translate_button(app: &mut App, ui: &mut egui::Ui, line: f32) {
+    let palette = app.palette;
+    let target = app.settings.composer_translation_target.clone();
+    let name = crate::translate::LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == target)
+        .map(|(_, name)| *name)
+        .unwrap_or(target.as_str());
+    let undo = app
+        .composer_translation_undo
+        .as_ref()
+        .is_some_and(|(_, translated)| *translated == app.composer);
+    last_line(ui, line, |ui| {
+        if app.composer_translation_pending.is_some() {
+            ui.add_sized(
+                vec2(42.0, 32.0),
+                egui::Spinner::new().size(18.0).color(palette.accent),
+            )
+            .on_hover_text(crate::i18n::gettext(app.locale, "Translating…").as_ref());
+        } else if undo {
+            if theme::icon_button(
+                ui,
+                Icon::Undo,
+                20.0,
+                palette.accent,
+                palette.text,
+                crate::i18n::gettext(app.locale, "Back to my original text").as_ref(),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::UndoComposerTranslation);
+            }
+        } else {
+            let code = target.split('-').next().unwrap_or("en").to_uppercase();
+            let tooltip = crate::i18n::gettext(app.locale, "Translate my message into {language}")
+                .replace("{language}", name);
+            let button = ui
+                .add_enabled(
+                    !app.composer.trim().is_empty(),
+                    egui::Button::new(egui::RichText::new(code).font(theme::bold(12.5)).color(
+                        if app.composer.trim().is_empty() {
+                            palette.dim
+                        } else {
+                            palette.accent
+                        },
+                    ))
+                    .min_size(vec2(42.0, 32.0))
+                    .corner_radius(CornerRadius::same(16)),
+                )
+                .on_hover_text(tooltip);
+            if button.clicked() {
+                app.actions.push(Action::TranslateComposer);
+            }
+        }
+    });
+}
+
 /// Draws the composer and queues sends with the originating account and selected mentions.
 fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<bool>) {
     let palette = app.palette;
@@ -1808,6 +1868,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
+            let show_translate = app.settings.show_composer_translate
+                && app.settings.composer_translate_scope.shows(chat.kind);
+            let translate_width = if show_translate {
+                42.0 + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             let field_margin = ((line - line_height) / 2.0).round().max(0.0);
             // The text edit is at least one unrounded font row tall, a
             // fraction above the galley's rounded line. Measured in those rows,
@@ -1891,9 +1958,12 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     // follows the plus (the field's own left margin included).
                     ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
                 }
+                if show_translate {
+                    composer_translate_button(app, ui, line);
+                }
                 // The send button closes the row, flush with the field's end.
                 let field_width =
-                    (ui.available_width() - button_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
+                    (ui.available_width() - button_width - view_once_width - translate_width - ui.spacing().item_spacing.x).max(0.0);
                 // The ink is centred on the controls, not the line box: the
                 // span from a capital's top to a descender's bottom sits as far
                 // from the field's top as from its bottom. Inter's box leaves

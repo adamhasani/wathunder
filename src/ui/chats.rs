@@ -1672,6 +1672,17 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::Search(String::new()));
                 open_link(app, request);
             }
+            if !hits.is_empty() {
+                section(
+                    ui,
+                    &palette,
+                    &crate::i18n::gettext(locale, "Messages in all chats ({count})")
+                        .replace("{count}", &hits.len().to_string()),
+                );
+                for hit in &hits {
+                    ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
+                }
+            }
             if !chat_order.is_empty() {
                 section(ui, &palette, &crate::i18n::gettext(locale, "Chats"));
                 for &index in &chat_order {
@@ -1721,12 +1732,6 @@ fn results(app: &mut App, ui: &mut egui::Ui) {
                         response.scroll_to_me(None);
                         app.scroll_chat_into_view = None;
                     }
-                }
-            }
-            if !hits.is_empty() {
-                section(ui, &palette, &crate::i18n::gettext(locale, "Messages"));
-                for hit in &hits {
-                    ui.push_id(("hit", &hit.chat, &hit.id), |ui| hit_row(app, ui, hit));
                 }
             }
             if !contacts.is_empty() || offer_self {

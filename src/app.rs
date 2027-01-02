@@ -703,6 +703,11 @@ pub struct App {
     /// Lazily spawned background worker checking vanished profile picture files.
     picture_checker: Option<PictureChecker>,
     pub composer: String,
+    /// The draft a composer translation is waiting on, while it waits.
+    pub composer_translation_pending: Option<String>,
+    /// (original, translated) of the last composer translation, so the
+    /// button can put the original back while the draft still matches.
+    pub composer_translation_undo: Option<(String, String)>,
     composer_mentions: Vec<ComposerMention>,
     /// The link preview above the composer.
     pub composer_preview: Option<ComposerPreview>,
@@ -1289,6 +1294,10 @@ pub struct App {
     /// Incoming notifications briefly held back so a live read receipt from
     /// the phone or another device can cancel them before ringing.
     pending_notifications: Vec<PendingNotification>,
+    /// WAThunder's own blurred notification popups, newest last.
+    pub custom_notifications: Vec<CustomNotification>,
+    /// Cached screen-sharing guess and when it was taken.
+    sharing_checked: Option<(Instant, bool)>,
     /// Unread count on the taskbar icon, where the desktop reads it. `None`
     /// for demo and test runs, which must not touch the real taskbar.
     badge: Option<crate::notify::Badge>,
@@ -1663,6 +1672,14 @@ const NOTIFY_MAX_AGE: i64 = 60;
 /// so a message accepted right at `NOTIFY_MAX_AGE` still delivers while stale
 /// alerts held across sleep/wake are discarded.
 const DELIVERY_AGE_ALLOWANCE: i64 = 5;
+
+/// One of WAThunder's own notification popups (blurred until hovered).
+pub struct CustomNotification {
+    pub title: String,
+    pub body: String,
+    pub target: crate::notify::NotificationTarget,
+    pub created: Instant,
+}
 
 struct PendingNotification {
     account: AccountId,
@@ -2046,6 +2063,8 @@ impl App {
             pictures_checked: Instant::now(),
             picture_checker: None,
             composer: String::new(),
+            composer_translation_pending: None,
+            composer_translation_undo: None,
             composer_mentions: Vec::new(),
             composer_preview: None,
             preview_typed_at: None,
@@ -2305,6 +2324,8 @@ impl App {
             window_activation: Default::default(),
             notifications: Default::default(),
             pending_notifications: Vec::new(),
+            custom_notifications: Vec::new(),
+            sharing_checked: None,
             badge: None,
             app_lock,
             announcer: Default::default(),
@@ -3371,6 +3392,35 @@ impl App {
 
     /// Sends a desktop notification for an unseen incoming message.
     #[cfg(test)]
+    /// Best-effort screen-sharing guess, rechecked at most every 2 seconds.
+    pub fn screen_sharing(&mut self) -> bool {
+        if let Some((at, sharing)) = self.sharing_checked
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return sharing;
+        }
+        let sharing = crate::notify::screen_sharing();
+        self.sharing_checked = Some((Instant::now(), sharing));
+        sharing
+    }
+
+    pub fn click_custom_notification(&mut self, index: usize) {
+        if index < self.custom_notifications.len() {
+            let note = self.custom_notifications.remove(index);
+            self.notification_opens
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(crate::notify::Click::from(note.target));
+            self.waker.wake();
+        }
+    }
+
+    pub fn dismiss_custom_notification(&mut self, index: usize) {
+        if index < self.custom_notifications.len() {
+            self.custom_notifications.remove(index);
+        }
+    }
+
     fn maybe_notify(&mut self, chat_id: &str, message: &Message) {
         self.deliver_notification(chat_id, message, NOTIFY_MAX_AGE, self.window_focused);
     }
@@ -3455,6 +3505,27 @@ impl App {
             .or_else(|| self.cached_avatar(&sender));
         let waker = self.waker.clone();
         let sound = notification_sound(&self.settings, chat_sound, is_group, for_us);
+        // Blurred notifications are WAThunder's own popup: the system
+        // notification cannot blur or reveal on hover.
+        let sharing = self.settings.blur_notifications_on_share && self.screen_sharing();
+        if self.settings.blur_notifications || sharing {
+            crate::notify::play_sound(sound);
+            self.custom_notifications.push(CustomNotification {
+                title,
+                body,
+                target: crate::notify::NotificationTarget {
+                    account: self.account().id.clone(),
+                    chat: chat_id.to_owned(),
+                    message: Some(message.id.clone()),
+                },
+                created: Instant::now(),
+            });
+            while self.custom_notifications.len() > 3 {
+                self.custom_notifications.remove(0);
+            }
+            self.waker.wake();
+            return;
+        }
         self.notifications.show(
             self.locale,
             title,
@@ -5150,6 +5221,30 @@ impl App {
                     None => crate::translate::Translation::Failed,
                 };
                 self.translations.insert((chat, message), state);
+            }
+            Event::ComposerTranslation { original, result } => {
+                if self.composer_translation_pending.as_deref() == Some(original.as_str()) {
+                    self.composer_translation_pending = None;
+                }
+                match result {
+                    Some(done) if self.composer == original => {
+                        self.composer_translation_undo = Some((original, done.text.clone()));
+                        self.composer = done.text;
+                        self.focus_composer = true;
+                    }
+                    Some(_) => {
+                        self.toast_error(crate::i18n::gettext(
+                            self.locale,
+                            "The draft changed while translating, so it was left as it is.",
+                        ));
+                    }
+                    None => {
+                        self.toast_error(crate::i18n::gettext(
+                            self.locale,
+                            "Couldn't translate. Your text is unchanged; try again.",
+                        ));
+                    }
+                }
             }
             Event::Transcript {
                 chat,
@@ -10706,6 +10801,23 @@ impl App {
                     text,
                     target,
                 });
+            }
+            Action::TranslateComposer => {
+                let text = self.composer.clone();
+                if self.composer_translation_pending.is_none() && !text.trim().is_empty() {
+                    self.composer_translation_pending = Some(text.clone());
+                    let target = self.settings.composer_translation_target.clone();
+                    self.backend
+                        .send(Command::TranslateComposer { text, target });
+                }
+            }
+            Action::UndoComposerTranslation => {
+                if let Some((original, translated)) = self.composer_translation_undo.take()
+                    && self.composer == translated
+                {
+                    self.composer = original;
+                    self.focus_composer = true;
+                }
             }
             Action::TranscribeVoice {
                 chat,

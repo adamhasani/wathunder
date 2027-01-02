@@ -344,6 +344,17 @@ pub enum Command {
         text: String,
         target: String,
     },
+    /// Translates a composer draft into `target`; answered by
+    /// [`Event::ComposerTranslation`]. Nothing is cached or sent.
+    TranslateComposer {
+        text: String,
+        target: String,
+    },
+    /// Internal: a composer translation finished; emit it.
+    ComposerTranslated {
+        original: String,
+        result: Option<crate::translate::Translated>,
+    },
     /// Transcribes one downloaded voice note on this computer; answered
     /// by [`Event::Transcript`]. The archive cache answers first.
     TranscribeVoice {
@@ -1674,6 +1685,12 @@ pub enum Event {
         message: String,
         result: Option<crate::translate::Translated>,
     },
+    /// A composer draft's translation, or `None` when it failed. The
+    /// original rides along so a draft edited meanwhile is not clobbered.
+    ComposerTranslation {
+        original: String,
+        result: Option<crate::translate::Translated>,
+    },
     /// One voice note's transcript, or `None` when it failed.
     Transcript {
         chat: ChatId,
@@ -1872,7 +1889,10 @@ pub enum Event {
     /// The bot key status Settings shows changed.
     BotKeyStatus(BotKeyStatus),
     /// A bot chat's about text, from its profile.
-    BotAbout { id: String, about: String },
+    BotAbout {
+        id: String,
+        about: String,
+    },
     Avatar {
         id: String,
         full: bool,

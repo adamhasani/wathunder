@@ -1092,3 +1092,84 @@ mod tests {
         );
     }
 }
+
+/// Whether a window title looks like an active screen share. Windows
+/// offers no reliable "the screen is being shared" signal, so this is a
+/// heuristic over the sharing toolbars and banners the common apps show:
+/// Zoom, Teams, Discord, Meet, OBS and friends, in English and Indonesian.
+/// A browser tab share with no such window is missed; that limit is said
+/// where the setting is chosen.
+pub fn title_looks_like_sharing(title: &str) -> bool {
+    let title = title.to_lowercase();
+    const SIGNS: &[&str] = &[
+        "you are sharing",
+        "sharing your screen",
+        "is sharing",
+        "screen sharing",
+        "screen share",
+        "you are presenting",
+        "presenting to",
+        "stop sharing",
+        "stop presenting",
+        "berbagi layar",
+        "membagikan layar",
+        "anda sedang membagikan",
+        "zoom share",
+        "sharing toolbar",
+    ];
+    SIGNS.iter().any(|sign| title.contains(sign))
+}
+
+/// Best-effort: is the screen being shared right now? Windows only;
+/// elsewhere always `false`.
+pub fn screen_sharing() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+        };
+        unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> BOOL {
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let len = GetWindowTextLengthW(hwnd);
+                    if len > 0 && len < 512 {
+                        let mut buf = vec![0u16; len as usize + 1];
+                        let read = GetWindowTextW(hwnd, &mut buf);
+                        if read > 0 {
+                            let title = String::from_utf16_lossy(&buf[..read as usize]);
+                            if super::title_looks_like_sharing(&title) {
+                                *(found.0 as *mut bool) = true;
+                                return BOOL(0);
+                            }
+                        }
+                    }
+                }
+            }
+            BOOL(1)
+        }
+        let mut found = false;
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut found as *mut bool as isize));
+        }
+        found
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::title_looks_like_sharing;
+
+    #[test]
+    fn sharing_titles_are_recognised() {
+        assert!(title_looks_like_sharing("You are sharing your screen"));
+        assert!(title_looks_like_sharing("Stop sharing"));
+        assert!(title_looks_like_sharing("Anda sedang membagikan layar"));
+        assert!(!title_looks_like_sharing("Zoom Meeting"));
+        assert!(!title_looks_like_sharing("WAThunder"));
+    }
+}

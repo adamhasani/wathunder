@@ -8386,7 +8386,7 @@ dependencies = [
 
 [[package]]
 name = "wathunder"
-version = "0.23.23"
+version = "0.23.24"
 dependencies = [
  "aes 0.9.4",
  "anyhow",

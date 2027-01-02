@@ -4489,6 +4489,11 @@ pub enum Action {
         chat: ChatId,
         message: String,
     },
+    /// Translates the composer draft into the chosen sending language,
+    /// in place, before it is sent. Never sends anything itself.
+    TranslateComposer,
+    /// Puts the draft back the way it was before TranslateComposer.
+    UndoComposerTranslation,
     /// Hides a message's translation again.
     HideTranslation {
         chat: ChatId,

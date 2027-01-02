@@ -716,6 +716,27 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         translation_picker,
     );
+    chats.toggle(
+        translated(locale, "Translate button in the composer"),
+        translated(
+            locale,
+            "Type in your own language, click the button, and the draft becomes the language below before you send it. Nothing is sent for you.",
+        ),
+        |settings| &mut settings.show_composer_translate,
+    );
+    chats.row(
+        translated(locale, "Translate my message into"),
+        translated(
+            locale,
+            "Clicking the composer button sends that draft's text to a free translation service (Google, then MyMemory) only when you click. Free services have daily limits, and a translation can still be wrong, so read it before sending.",
+        ),
+        composer_translation_picker,
+    );
+    chats.row(
+        translated(locale, "Show the translate button in"),
+        translated(locale, "All chats, private chats only, or groups only."),
+        composer_translate_scope_picker,
+    );
     chats.row(
         translated(locale, "Voice-note transcripts"),
         translated(
@@ -825,6 +846,22 @@ fn sections(app: &App) -> Vec<Section> {
             translated(locale, "Show message content in notifications"),
             translated(locale, "When off, they say only “New message”."),
             |settings| &mut settings.notification_content,
+        );
+        notifications.toggle(
+            translated(locale, "Blur notifications until hovered"),
+            translated(
+                locale,
+                "WAThunder shows its own popup with the sender and message blurred; hover to read it, click to open the chat. Off uses the system notification as before.",
+            ),
+            |settings| &mut settings.blur_notifications,
+        );
+        notifications.toggle(
+            translated(locale, "Blur notifications while sharing my screen"),
+            translated(
+                locale,
+                "Best effort: WAThunder watches for sharing windows from apps like Zoom, Teams and Discord. Windows has no reliable signal, so some sharing (for example a browser tab) may not be detected. While sharing is detected, hovering does not reveal the content.",
+            ),
+            |settings| &mut settings.blur_notifications_on_share,
         );
         notifications.row(title, description, |ui, app| sound_control(ui, app, false));
         notifications.row(
@@ -1628,8 +1665,43 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
 }
 
 fn translation_picker(ui: &mut egui::Ui, app: &mut App) {
+    language_picker_for(ui, app, false);
+}
+
+fn composer_translation_picker(ui: &mut egui::Ui, app: &mut App) {
+    language_picker_for(ui, app, true);
+}
+
+fn composer_translate_scope_picker(ui: &mut egui::Ui, app: &mut App) {
+    use crate::settings::ComposerTranslateScope;
     let palette = app.palette;
-    let selected = app.settings.translation_target.clone();
+    let selected = app.settings.composer_translate_scope;
+    let label = selected.label(app.locale).into_owned();
+    let response = super::mirror::combo(
+        ui,
+        egui::ComboBox::from_id_salt("composer_translate_scope")
+            .selected_text(crate::bidi::atom(label.as_str()))
+            .width(200.0_f32.min(ui.available_width())),
+        |ui| {
+            for scope in ComposerTranslateScope::ALL {
+                if theme_option(ui, &palette, &scope.label(app.locale), selected == scope) {
+                    app.settings.composer_translate_scope = scope;
+                    app.actions.push(Action::SettingsChanged);
+                }
+            }
+        },
+    );
+    let response = response.bidi_selected(&label);
+    theme::reveal_focus(&response);
+}
+
+fn language_picker_for(ui: &mut egui::Ui, app: &mut App, composer: bool) {
+    let palette = app.palette;
+    let selected = if composer {
+        app.settings.composer_translation_target.clone()
+    } else {
+        app.settings.translation_target.clone()
+    };
     let label = crate::translate::LANGUAGES
         .iter()
         .find(|(code, _)| *code == selected)
@@ -1637,14 +1709,22 @@ fn translation_picker(ui: &mut egui::Ui, app: &mut App) {
         .unwrap_or_else(|| selected.clone());
     let response = super::mirror::combo(
         ui,
-        egui::ComboBox::from_id_salt("translation_target")
-            .selected_text(crate::bidi::atom(label.as_str()))
-            .width(200.0_f32.min(ui.available_width())),
+        egui::ComboBox::from_id_salt(if composer {
+            "composer_translation_target"
+        } else {
+            "translation_target"
+        })
+        .selected_text(crate::bidi::atom(label.as_str()))
+        .width(200.0_f32.min(ui.available_width())),
         |ui| {
             for (code, name) in crate::translate::LANGUAGES {
                 if theme_option(ui, &palette, name, selected == *code) {
-                    app.settings.translation_target = (*code).to_owned();
-                    app.translations.clear();
+                    if composer {
+                        app.settings.composer_translation_target = (*code).to_owned();
+                    } else {
+                        app.settings.translation_target = (*code).to_owned();
+                        app.translations.clear();
+                    }
                     app.actions.push(Action::SettingsChanged);
                 }
             }

@@ -116,6 +116,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         overlay::finish(ctx);
         update::show(app, ctx);
         toasts(app, ctx);
+        custom_notifications(app, ctx);
         focus_ring(app, ctx);
         announce(app, ctx);
         window_chrome(app, ui);
@@ -148,6 +149,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     overlay::finish(ctx);
     drop_target(app, ctx);
     toasts(app, ctx);
+    custom_notifications(app, ctx);
     focus_ring(app, ctx);
     announce(app, ctx);
     window_chrome(app, ui);
@@ -739,6 +741,165 @@ pub fn composer_rect_id() -> egui::Id {
 /// Stable id of a toast's close button, used by interaction tests.
 pub fn toast_close_id(index: usize) -> egui::Id {
     egui::Id::unique(("toast-close", index))
+}
+
+/// WAThunder's own notification popups: a small always-on-top window in
+/// the screen's bottom corner, content blurred until hovered (and kept
+/// blurred while the screen is being shared). The system notification
+/// cannot do either, which is why this exists.
+fn custom_notifications(app: &mut App, ctx: &egui::Context) {
+    app.custom_notifications
+        .retain(|note| note.created.elapsed() < std::time::Duration::from_secs(10));
+    if app.custom_notifications.is_empty() {
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(400));
+    let palette = app.palette;
+    let sharing = app.settings.blur_notifications_on_share && app.screen_sharing();
+    let count = app.custom_notifications.len() as f32;
+    let height = count * 92.0 + (count - 1.0) * 8.0 + 16.0;
+    let monitor = ctx
+        .input(|input| input.viewport().monitor_size)
+        .unwrap_or_else(|| vec2(1920.0, 1080.0));
+    let builder = egui::ViewportBuilder::default()
+        .with_title("WAThunder")
+        .with_inner_size([372.0, height])
+        .with_position([
+            (monitor.x - 388.0).max(0.0),
+            (monitor.y - height - 56.0).max(0.0),
+        ])
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_always_on_top();
+    let mut clicked = None;
+    let mut dismissed = None;
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("wathunder-notifications"),
+        builder,
+        |ui, _class| {
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(8),
+                )
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for index in 0..app.custom_notifications.len() {
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 92.0),
+                            egui::Sense::click(),
+                        );
+                        let hovered = response.hovered();
+                        if hovered {
+                            app.custom_notifications[index].created = std::time::Instant::now();
+                        }
+                        let revealed = hovered && !sharing;
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, CornerRadius::same(14), palette.overlay);
+                        painter.rect_stroke(
+                            rect,
+                            CornerRadius::same(14),
+                            Stroke::new(1.0, palette.outline),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(rect.min + vec2(0.0, 14.0), vec2(4.0, 64.0)),
+                            CornerRadius::same(2),
+                            palette.accent,
+                        );
+                        let note = &app.custom_notifications[index];
+                        let left = rect.left() + 18.0;
+                        if revealed {
+                            let title = widgets::line(
+                                ui,
+                                &note.title,
+                                theme::bold(14.0),
+                                palette.text,
+                                rect.width() - 60.0,
+                                1,
+                            );
+                            title.paint(ui, egui::pos2(left, rect.top() + 14.0), palette.text);
+                            let body = widgets::line(
+                                ui,
+                                &note.body,
+                                theme::regular(13.0),
+                                palette.secondary,
+                                rect.width() - 36.0,
+                                2,
+                            );
+                            body.paint(ui, egui::pos2(left, rect.top() + 38.0), palette.secondary);
+                        } else {
+                            let head = widgets::line(
+                                ui,
+                                "WAThunder",
+                                theme::bold(14.0),
+                                palette.text,
+                                rect.width() - 60.0,
+                                1,
+                            );
+                            head.paint(ui, egui::pos2(left, rect.top() + 12.0), palette.text);
+                            // Censor bars sized from the hidden words.
+                            let mut y = rect.top() + 40.0;
+                            for text in [&note.title, &note.body] {
+                                let mut x = left;
+                                for word in text.split_whitespace().take(6) {
+                                    let w = (word.chars().count() as f32 * 7.0).clamp(18.0, 90.0);
+                                    if x + w > rect.right() - 18.0 {
+                                        break;
+                                    }
+                                    painter.rect_filled(
+                                        egui::Rect::from_min_size(egui::pos2(x, y), vec2(w, 11.0)),
+                                        CornerRadius::same(5),
+                                        palette.dim.gamma_multiply(0.55),
+                                    );
+                                    x += w + 7.0;
+                                }
+                                y += 20.0;
+                            }
+                            let hint = if sharing {
+                                crate::i18n::gettext(
+                                    app.locale,
+                                    "Blurred while you share your screen",
+                                )
+                            } else {
+                                crate::i18n::gettext(app.locale, "Hover to read")
+                            };
+                            let hint = widgets::line(
+                                ui,
+                                &hint,
+                                theme::regular(11.0),
+                                palette.dim,
+                                rect.width() - 36.0,
+                                1,
+                            );
+                            hint.paint(ui, egui::pos2(left, rect.bottom() - 18.0), palette.dim);
+                        }
+                        let close = egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - 34.0, rect.top() + 8.0),
+                            vec2(26.0, 26.0),
+                        );
+                        let close_response = ui.interact(
+                            close,
+                            egui::Id::unique(("notification-close", index)),
+                            egui::Sense::click(),
+                        );
+                        theme::paint_icon(ui, Icon::X, close, 14.0, palette.dim);
+                        if close_response.clicked() {
+                            dismissed = Some(index);
+                        } else if response.clicked() {
+                            clicked = Some(index);
+                        }
+                    }
+                });
+        },
+    );
+    if let Some(index) = dismissed {
+        app.dismiss_custom_notification(index);
+    } else if let Some(index) = clicked {
+        app.click_custom_notification(index);
+    }
 }
 
 fn toasts(app: &mut App, ctx: &egui::Context) {
